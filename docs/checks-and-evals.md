@@ -71,7 +71,14 @@ advance: `marketplace.json` for the Plugin and
 [`.github/evals-action.pin`](../.github/evals-action.pin) for the Action.
 Unknown release channels, unreadable upstream release data and non-forward
 candidate commits block the entire plan; neither pin is published on its own
-when the other is blocked.
+when the other is blocked. A candidate is forward when its commit is ahead of the
+pinned commit. `github/evals` publishes each release as a single-parent commit
+off its default branch, so successive Plugin release commits diverge. A diverged
+Plugin release counts as forward only when the same Bot account published both
+releases, each release commit has exactly one parent, the new parent is ahead of
+the pinned parent, and the new parent is on the default branch. The Action must
+always be ahead. Like the ahead check, this trusts that each release tag resolves
+to the commit `github/evals` published.
 
 The workflow uses only `GITHUB_TOKEN`; no App key or environment is needed.
 When `PIN_AUTOMATION` is `true`, it checks every 30 minutes. Manual dispatch
@@ -90,7 +97,7 @@ empty plan disables auto-merge and closes the obsolete PR. Manual dry runs do
 not reconcile existing PRs. GitHub still requires the checks and one human
 CodeOwner approval before merging. Validate's required `lint` check waits for a
 trusted, read-only pin-validation job that rechecks the bot identity, exact PR
-head, allowed files, release tags, and forward ancestry. Both verification paths
+head, allowed files, release tags, and forward releases. Both verification paths
 also recompute the current combined plan from the PR base and require both
 proposed pin files to match it. A late completion cannot re-enable a withdrawn
 auto-merge request when either dependency is blocked or the proposal is obsolete.

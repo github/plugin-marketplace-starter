@@ -454,6 +454,7 @@ test("rejects incomplete combined PRs, unexpected files, invalid tags, and non-f
     { oldPrerelease: true },
     { resolved: oldPinSha },
     { comparison: { status: "behind" } },
+    { comparison: { status: "diverged" } },
     { marketplaceFailure: 503 },
   ];
   for (const change of invalid) {
@@ -461,6 +462,35 @@ test("rejects incomplete combined PRs, unexpected files, invalid tags, and non-f
     assert.throws(() => completePinValidation({ repo, runId: 99, ...f }));
     assert.deepEqual(f.calls, []);
   }
+});
+
+test("trusted pin check accepts a diverged github/evals release only with release proof", () => {
+  const author = { login: "copilot-evals-management[bot]", type: "Bot" };
+  const oldParent = "1".repeat(40);
+  const newParent = "2".repeat(40);
+  const sibling = (nextAuthor) => {
+    const f = fixture({ kind: "both", change: {
+      currentRelease: { tag_name: "copilot-evals-v0.24.60", draft: false, prerelease: true, author },
+      nextRelease: { tag_name: "copilot-evals-v0.24.68", draft: false, prerelease: true, author: nextAuthor },
+    } });
+    Object.assign(f.routes, {
+      [`repos/github/evals/compare/${oldPinSha}...${newPinSha}`]: { status: "diverged" },
+      [`repos/github/evals/commits/${oldPinSha}`]: { sha: oldPinSha, parents: [{ sha: oldParent }] },
+      [`repos/github/evals/commits/${newPinSha}`]: { sha: newPinSha, parents: [{ sha: newParent }] },
+      [`repos/github/evals/compare/${oldParent}...${newParent}`]: { status: "ahead" },
+      "repos/github/evals": { default_branch: "main" },
+      [`repos/github/evals/compare/${newParent}...main`]: { status: "ahead" },
+    });
+    return f;
+  };
+  const accepted = sibling(author);
+  completePinValidation({ repo, runId: 99, ...accepted });
+  assert.deepEqual(accepted.calls[1], ["gh", "pr", "merge", "42", "-R", repo, "--auto", "--squash", "--match-head-commit", headSha]);
+  const rejected = sibling({ login: "other[bot]", type: "Bot" });
+  // The trusted pin check rejects before the combined planner runs.
+  assert.throws(() => completePinValidation({ repo, runId: 99, ...rejected }),
+    /^Error: github\/evals: copilot-evals-v0\.24\.68 is diverged relative to the pinned commit and .*release author/);
+  assert.deepEqual(rejected.calls, []);
 });
 
 test("rejects draft, unknown-channel, or mismatched action releases", () => {

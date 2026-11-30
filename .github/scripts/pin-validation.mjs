@@ -3,7 +3,7 @@ import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { githubApi } from "./check-remote-pins.mjs";
-import { ACTION_PIN, BRANCH, hasMaintainerHold, parseActionPin, planUpdate, MANUAL_STATUS } from "./update-pins.mjs";
+import { ACTION_PIN, BRANCH, hasMaintainerHold, parseActionPin, planUpdate, MANUAL_STATUS, verifyForwardRelease } from "./update-pins.mjs";
 
 const canonical = "github/plugin-marketplace-starter";
 const bot = "github-actions[bot]";
@@ -45,16 +45,17 @@ function verifyActionPin(api, repo, base, head) {
   const at = (ref) => parseActionPin(content(api, `repos/${repo}/contents/${ACTION_PIN}?ref=${ref}`));
   const old = at(base), next = at(head);
   if (compareVersions(next.tag.slice(1), old.tag.slice(1)) <= 0) throw new Error("Action tag must advance.");
-  const channel = (tag) => {
-    const release = getJson(api, `repos/github/evals-action/releases/tags/${tag}`);
-    if (release.tag_name !== tag || release.draft !== false || typeof release.prerelease !== "boolean") throw new Error("Unknown Action release channel.");
-    return release.prerelease;
+  const release = (tag) => {
+    const result = getJson(api, `repos/github/evals-action/releases/tags/${tag}`);
+    if (result.tag_name !== tag || result.draft !== false || typeof result.prerelease !== "boolean") throw new Error("Unknown Action release channel.");
+    return result;
   };
-  const prerelease = channel(next.tag);
-  if (channel(old.tag) !== prerelease) throw new Error("Action release changed channels.");
+  const nextRelease = release(next.tag);
+  const oldRelease = release(old.tag);
+  if (oldRelease.prerelease !== nextRelease.prerelease) throw new Error("Action release changed channels.");
   if (getJson(api, `repos/github/evals-action/commits/${next.tag}`).sha !== next.sha) throw new Error("Action release tag does not resolve to the proposed pin.");
-  if (getJson(api, `repos/github/evals-action/compare/${old.sha}...${next.sha}`).status !== "ahead") throw new Error("Action pin is not a forward update.");
-  return !prerelease;
+  verifyForwardRelease(api, "github/evals-action", { ...old, release: oldRelease }, { ...next, release: nextRelease });
+  return !nextRelease.prerelease;
 }
 
 function marketplaceContent(api, endpoint) {
@@ -101,7 +102,7 @@ function verifyPluginPin(api, repo, pr, head) {
   expectedPin.version = next.version;
   if (JSON.stringify(expected) !== JSON.stringify(after)) throw new Error("Plugin PR changes more than the github/evals release pin.");
   if (getJson(api, `repos/github/evals/commits/${encodeURIComponent(next.tag)}`).sha !== next.sha) throw new Error("Plugin release tag does not resolve to the proposed pin.");
-  if (getJson(api, `repos/github/evals/compare/${old.sha}...${next.sha}`).status !== "ahead") throw new Error("Plugin pin is not a forward update.");
+  verifyForwardRelease(api, "github/evals", { ...old, release: oldRelease }, { ...next, release: nextRelease });
 }
 
 function getPullRequest(api, repo, branch) {

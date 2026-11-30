@@ -50,7 +50,7 @@ test("planner updates only the plugin pin to a newer forward release", () => {
   const entry = JSON.parse(plan.text).plugins[1];
   assert.deepEqual([entry.source.ref, entry.source.sha, entry.version], ["copilot-evals-v0.24.68", sha("2"), "0.24.68"]);
   assert.deepEqual(JSON.parse(plan.text).plugins[0], JSON.parse(marketplace).plugins[0]);
-  assert.match(plan.body, new RegExp(`compare/${sha("1")}\\.\\.\\.${sha("2")}`));
+  assert.match(plan.body, new RegExp(`compare/${sha("1")}\\.\\.${sha("2")}\\)`));
   assert.match(plan.title, /copilot-evals-v0\.24\.68/);
 });
 
@@ -128,6 +128,80 @@ test("planner blocks unknown channels, failed requests and non-forward commits",
   assert.match(planUpdate({ text: marketplace, actionText, api: upstream("identical") }).blocked, /identical/);
 });
 
+const pluginReleases = "repos/github/evals/releases?per_page=100&page=1";
+const evalsBot = { login: "copilot-evals-management[bot]", type: "Bot" };
+
+// github/evals publishes each release as a single-parent commit off main, so successive release commits diverge.
+function siblingRelease(routes = {}) {
+  return fakeApi({
+    [pluginReleases]: [release("copilot-evals-v0.24.68", { author: evalsBot }), release("copilot-evals-v0.24.60", { author: evalsBot })],
+    "repos/github/evals/commits/copilot-evals-v0.24.68": { sha: sha("2") },
+    [`repos/github/evals/compare/${sha("1")}...${sha("2")}`]: { status: "diverged" },
+    [`repos/github/evals/commits/${sha("1")}`]: { sha: sha("1"), parents: [{ sha: sha("5") }] },
+    [`repos/github/evals/commits/${sha("2")}`]: { sha: sha("2"), parents: [{ sha: sha("6") }] },
+    [`repos/github/evals/compare/${sha("5")}...${sha("6")}`]: { status: "ahead" },
+    "repos/github/evals": { default_branch: "main" },
+    [`repos/github/evals/compare/${sha("6")}...main`]: { status: "ahead" },
+    ...routes,
+  });
+}
+
+test("planner accepts a diverged github/evals release proven by its release bot and source lineage", () => {
+  for (const onMain of ["ahead", "identical"]) {
+    const api = siblingRelease({ [`repos/github/evals/compare/${sha("6")}...main`]: { status: onMain } });
+    const plan = planUpdate({ text: marketplace, actionText, api });
+    assert.equal(plan.blocked, undefined);
+    const entry = JSON.parse(plan.text).plugins[1];
+    assert.deepEqual([entry.source.ref, entry.source.sha, entry.version], ["copilot-evals-v0.24.68", sha("2"), "0.24.68"]);
+    assert.ok(api.calls.includes(`repos/github/evals/compare/${sha("5")}...${sha("6")}`));
+    assert.ok(api.calls.includes(`repos/github/evals/compare/${sha("6")}...main`));
+  }
+});
+
+test("planner blocks a diverged release without complete release proof", () => {
+  const releases = (current, next) => ({ [pluginReleases]: [release("copilot-evals-v0.24.68", next), release("copilot-evals-v0.24.60", current)] });
+  const commit = (digit, value) => ({ [`repos/github/evals/commits/${sha(digit)}`]: value });
+  const cases = [
+    [releases({ author: evalsBot }, {}), /release author/],
+    [releases({}, { author: evalsBot }), /release author/],
+    [releases({ author: evalsBot }, { author: { login: "other[bot]", type: "Bot" } }), /release author/],
+    [releases({ author: { ...evalsBot, type: "User" } }, { author: { ...evalsBot, type: "User" } }), /release author/],
+    [releases({ author: { login: "", type: "Bot" } }, { author: { login: "", type: "Bot" } }), /release author/],
+    [commit("2", { sha: sha("2"), parents: [{ sha: sha("6") }, { sha: sha("7") }] }), /exactly one parent/],
+    [commit("1", { sha: sha("1"), parents: [] }), /exactly one parent/],
+    [commit("2", { sha: sha("2"), parents: [{ sha: "6" }] }), /exactly one parent/],
+    [commit("2", { sha: sha("3"), parents: [{ sha: sha("6") }] }), /exactly one parent/],
+    ...["behind", "diverged", "identical"].map((status) => [{ [`repos/github/evals/compare/${sha("5")}...${sha("6")}`]: { status } }, /advance/]),
+    ...["behind", "diverged"].map((status) => [{ [`repos/github/evals/compare/${sha("6")}...main`]: { status } }, /default branch/]),
+    [{ "repos/github/evals": { default_branch: "main?ref=x" } }, /default branch/],
+    [{ "repos/github/evals": {} }, /default branch/],
+  ];
+  for (const [routes, reason] of cases) {
+    const plan = planUpdate({ text: marketplace, actionText, api: siblingRelease(routes) });
+    assert.match(plan.blocked, /github\/evals: copilot-evals-v0\.24\.68 is diverged relative to the pinned commit/);
+    assert.match(plan.blocked, reason);
+    assert.equal(plan.text, undefined);
+  }
+});
+
+test("Action pins keep strict ancestry even when a diverged release has release proof", () => {
+  const actionBot = { login: "github-actions[bot]", type: "Bot" };
+  const api = fakeApi({
+    [pluginReleases]: [release("copilot-evals-v0.24.60")],
+    [actionReleases]: [release("v0.2.1", { author: actionBot }), release("v0.2.2", { author: actionBot })],
+    "repos/github/evals-action/commits/v0.2.2": { sha: sha("b") },
+    [`repos/github/evals-action/compare/${sha("a")}...${sha("b")}`]: { status: "diverged" },
+    [`repos/github/evals-action/commits/${sha("a")}`]: { sha: sha("a"), parents: [{ sha: sha("c") }] },
+    [`repos/github/evals-action/commits/${sha("b")}`]: { sha: sha("b"), parents: [{ sha: sha("d") }] },
+    [`repos/github/evals-action/compare/${sha("c")}...${sha("d")}`]: { status: "ahead" },
+    "repos/github/evals-action": { default_branch: "main" },
+    [`repos/github/evals-action/compare/${sha("d")}...main`]: { status: "ahead" },
+  });
+  const plan = planUpdate({ text: marketplace, actionText, api });
+  assert.equal(plan.blocked, "github/evals-action: v0.2.2 is diverged relative to the pinned commit.");
+  assert.equal(api.calls.some((path) => path.startsWith(`repos/github/evals-action/commits/${sha("a")}`)), false);
+});
+
 test("planner reads every release page and does not downgrade", () => {
   const filler = Array.from({ length: 100 }, (_, index) => release(`other-v0.0.${index}`));
   const api = fakeApi({
@@ -161,7 +235,7 @@ test("one plan carries both forward releases, or only the Action if the Plugin i
     assert.equal(plan.changes.length, pluginCurrent ? 1 : 2);
     assert.equal(plan.text === marketplace, pluginCurrent);
     assert.equal(plan.actionText, `v0.2.2 ${sha("b")}\n`);
-    for (const change of plan.changes) assert.ok(plan.body.includes(`${change.repo}/compare/${change.from.sha}...${change.to.sha}`));
+    for (const change of plan.changes) assert.ok(plan.body.includes(`${change.repo}/compare/${change.from.sha}..${change.to.sha})`));
   }
 });
 

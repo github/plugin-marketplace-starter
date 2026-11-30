@@ -73,6 +73,40 @@ export function parseActionPin(text) {
   return { tag: match[1], sha: match[2] };
 }
 
+const fullSha = (value) => typeof value === "string" && /^[0-9a-f]{40}$/.test(value);
+const relation = (api, repo, base, head) => {
+  const status = getJson(api, `repos/${repo}/compare/${base}...${head}`)?.status;
+  return ["ahead", "behind", "diverged", "identical"].includes(status) ? status : "unknown";
+};
+
+// github/evals publishes each release as a single-parent commit off its default branch, so
+// successive release commits diverge. Accept that shape only with release-bot and lineage proof.
+export function verifyForwardRelease(api, repo, from, to) {
+  const status = relation(api, repo, from.sha, to.sha);
+  if (status === "ahead") return;
+  const message = `${repo}: ${to.tag} is ${status} relative to the pinned commit`;
+  if (status !== "diverged" || repo !== "github/evals") throw new PinBlocked(`${message}.`);
+  const blocked = (reason) => new PinBlocked(`${message} and ${reason}.`);
+  const author = from.release?.author;
+  if (author?.type !== "Bot" || typeof author.login !== "string" || !author.login ||
+      to.release?.author?.type !== "Bot" || to.release.author.login !== author.login) {
+    throw blocked("its release author does not match the pinned release bot");
+  }
+  const parent = (sha) => {
+    const commit = getJson(api, `repos/${repo}/commits/${sha}`);
+    if (commit?.sha !== sha || !Array.isArray(commit.parents) || commit.parents.length !== 1 || !fullSha(commit.parents[0]?.sha)) {
+      throw blocked("a release commit does not have exactly one parent");
+    }
+    return commit.parents[0].sha;
+  };
+  const fromSource = parent(from.sha), toSource = parent(to.sha);
+  if (relation(api, repo, fromSource, toSource) !== "ahead") throw blocked("its source commit does not advance the pinned release source");
+  const branch = getJson(api, `repos/${repo}`)?.default_branch;
+  if (!safeReleaseTag(branch) || !["ahead", "identical"].includes(relation(api, repo, toSource, branch))) {
+    throw blocked("its source commit is not on the default branch");
+  }
+}
+
 function releaseUpdate(api, repo, tag, sha, prefix) {
   const read = (endpoint) => {
     try {
@@ -105,12 +139,8 @@ function releaseUpdate(api, repo, tag, sha, prefix) {
   const next = newestRelease(releases, prefix, current.prerelease);
   if (!next || compareSemver(semver(next.tag_name, prefix), semver(tag, prefix)) <= 0) return;
   const nextSha = getJson(read, `repos/${repo}/commits/${encodeURIComponent(next.tag_name)}`)?.sha;
-  if (!/^[0-9a-f]{40}$/.test(nextSha ?? "")) throw new PinBlocked(`${repo}: ${next.tag_name} did not resolve to a full commit SHA.`);
-  const comparison = getJson(read, `repos/${repo}/compare/${sha}...${nextSha}`);
-  if (comparison?.status !== "ahead") {
-    const status = ["behind", "diverged", "identical"].includes(comparison?.status) ? comparison.status : "unknown";
-    throw new PinBlocked(`${repo}: ${next.tag_name} is ${status} relative to the pinned commit.`);
-  }
+  if (!fullSha(nextSha)) throw new PinBlocked(`${repo}: ${next.tag_name} did not resolve to a full commit SHA.`);
+  verifyForwardRelease(read, repo, { tag, sha, release: current }, { tag: next.tag_name, sha: nextSha, release: next });
   return { repo, from: { tag, sha }, to: { tag: next.tag_name, sha: nextSha } };
 }
 
@@ -135,7 +165,7 @@ export function planUpdate({ text, actionText, api = githubApi }) {
       actionText: action ? `${action.to.tag} ${action.to.sha}\n` : actionText,
       changes,
       title: changes.length ? `chore(deps): update ${changes.map((c) => `${c.repo} to ${c.to.tag}`).join(" and ")}` : "",
-      body: changes.map((c) => `- ${c.repo}: ${c.from.tag} to ${c.to.tag} ([changes](https://github.com/${c.repo}/compare/${c.from.sha}...${c.to.sha})).\n`).join("") + "\nCodeOwner approval and required checks are mandatory.\n",
+      body: changes.map((c) => `- ${c.repo}: ${c.from.tag} to ${c.to.tag} ([changes](https://github.com/${c.repo}/compare/${c.from.sha}..${c.to.sha})).\n`).join("") + "\nCodeOwner approval and required checks are mandatory.\n",
     };
   } catch (error) {
     if (!(error instanceof PinBlocked)) throw error;
