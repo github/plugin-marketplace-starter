@@ -31,10 +31,9 @@ afterMarketplace.plugins[0].source.ref = "copilot-evals-v0.24.68";
 afterMarketplace.plugins[0].source.sha = newPinSha;
 afterMarketplace.plugins[0].version = "0.24.68";
 
-function fixture({ kind = "action", change = {}, failStatus = false } = {}) {
+function fixture({ kind = "action", change = {}, failStatus = false, author = "github-actions[bot]" } = {}) {
   const files = kind === "both" ? [actionFile, marketplaceFileChange] : [kind === "plugin" ? marketplaceFileChange : actionFile];
   const prBranch = branch;
-  const author = "github-actions[bot]";
   const pr = {
     state: "open",
     draft: false,
@@ -82,6 +81,7 @@ function fixture({ kind = "action", change = {}, failStatus = false } = {}) {
     [`repos/github/evals/compare/${oldPinSha}...${newPinSha}`]: { status: "ahead" },
     [`repos/${repo}/contents/marketplace.json?ref=${baseSha}`]: marketplaceFile(beforeMarketplace),
     [`repos/${repo}/contents/marketplace.json?ref=${headSha}`]: marketplaceFile(kind === "action" ? beforeMarketplace : afterMarketplace),
+    [`repos/${repo}/compare/main...${headSha}`]: { behind_by: change.behindBy ?? 0, files: change.compareFiles ?? files },
   };
   routes["repos/github/evals-action/releases?per_page=100&page=1"] = [
     routes["repos/github/evals-action/releases/tags/v0.2.0"],
@@ -92,6 +92,7 @@ function fixture({ kind = "action", change = {}, failStatus = false } = {}) {
     ...(kind === "action" ? [] : [change.nextRelease ?? routes[nextReleaseEndpoint]]),
   ];
   const calls = [];
+  const options = [];
   const apiCalls = [];
   const api = (path) => {
     apiCalls.push(path);
@@ -120,12 +121,13 @@ function fixture({ kind = "action", change = {}, failStatus = false } = {}) {
     if (data === undefined) return { status: 404, body: "{}" };
     return { status: 200, body: typeof data === "string" ? data : JSON.stringify(data) };
   };
-  const execute = (command, args) => {
+  const execute = (command, args, option) => {
     calls.push([command, ...args]);
+    options.push(option);
     if (failStatus && args[0] === "api" && args[1] === "--method") throw new Error("status write denied");
     return "";
   };
-  return { api, calls, execute, routes, apiCalls };
+  return { api, calls, options, execute, routes, apiCalls };
 }
 
 test("bridges one lint status and enables exact-head auto-merge after verifying the Action alone or both pins", () => {
@@ -411,6 +413,7 @@ test("ignores unrelated, stale, and absent PR runs without mutation", () => {
   const samplePr = JSON.parse(fixture().api(`repos/${repo}/pulls/42`).body);
   const cases = [
     { run: { event: "push" } },
+    { run: { event: "pull_request" } },
     { run: { status: "in_progress" } },
     { run: { conclusion: "failure" } },
     { run: { head_sha: "malformed" } },
@@ -549,6 +552,60 @@ test("stops if status publication fails and does not enqueue a merge", () => {
   assert.equal(f.calls.some((call) => call[1] === "pr" && call[2] === "merge"), false);
 });
 
+const appBot = "copilot-evals-management[bot]";
+function useAppMode(t) {
+  const saved = process.env.PIN_BOT_LOGIN;
+  t.after(() => {
+    if (saved === undefined) delete process.env.PIN_BOT_LOGIN;
+    else process.env.PIN_BOT_LOGIN = saved;
+  });
+  process.env.PIN_BOT_LOGIN = appBot;
+}
+
+test("App mode merges a verified current-head Validate run with the App token, including prereleases", (t) => {
+  useAppMode(t);
+  const prerelease = { oldPrerelease: true, actionRelease: { tag_name: "v0.2.1", draft: false, prerelease: true } };
+  for (const [kind, change] of [["action", {}], ["plugin", {}], ["both", {}], ["both", prerelease]]) {
+    for (const event of ["pull_request", "workflow_dispatch"]) {
+      const f = fixture({ kind, author: appBot, change: { ...change, run: { event } } });
+      assert.equal(completePinValidation({ repo, runId: 99, ...f, appToken: "app-token" }), `Merged verified pin PR #42 at ${headSha}.`);
+      assert.deepEqual(f.calls, [["gh", "api", "--method", "PUT", `repos/${repo}/pulls/42/merge`, "-f", "merge_method=squash", "-f", `sha=${headSha}`]]);
+      assert.equal(f.options[0].env.GH_TOKEN, "app-token");
+      assert.equal(f.apiCalls.includes("graphql"), false, "App mode holds with drafts, not auto-merge history");
+    }
+  }
+});
+
+test("App mode skips or refuses PRs it cannot merge safely", (t) => {
+  useAppMode(t);
+  const run = { event: "pull_request" };
+  const samplePr = JSON.parse(fixture({ author: appBot }).api(`repos/${repo}/pulls/42`).body);
+  const attempt = (options, appToken = "app-token") => {
+    const f = fixture({ kind: "both", ...options });
+    return { f, outcome: () => completePinValidation({ repo, runId: 99, ...f, appToken }) };
+  };
+  for (const [options, message] of [
+    [{ change: { run } }, /no matching open automation PR/],
+    [{ author: appBot, change: { run, pr: { ...samplePr, draft: true } } }, /no matching open automation PR/],
+    [{ author: appBot, change: { run, behindBy: 1 } }, /behind main; the updater refreshes it/],
+  ]) {
+    const { f, outcome } = attempt(options);
+    assert.match(outcome(), message);
+    assert.deepEqual(f.calls, []);
+  }
+  for (const [options, message, appToken] of [
+    [{ author: appBot, change: { run, jobs: { jobs: [{ name: "lint", conclusion: "success" }, { name: "evals", conclusion: "skipped" }] } } }, /every job/],
+    [{ author: appBot, change: { run, commit: { author: { login: appBot }, committer: { login: "web-flow" } } } }, /verified automation identity/],
+    [{ author: appBot, change: { run, compareFiles: [actionFile, marketplaceFileChange, { filename: ".github/workflows/validate.yml", status: "modified" }] } }, /files other than the pins/],
+    [{ author: appBot, change: { run, compareFiles: [] } }, /files other than the pins/],
+    [{ author: appBot, change: { run } }, /requires PIN_APP_TOKEN/, ""],
+  ]) {
+    const { f, outcome } = attempt(options, appToken);
+    assert.throws(outcome, message);
+    assert.deepEqual(f.calls, []);
+  }
+});
+
 test("workflow runs trusted default-branch code with scoped permissions", () => {
   const workflow = parse(readFileSync(new URL("../workflows/complete-pin-validation.yml", import.meta.url), "utf8"));
   const publisher = parse(readFileSync(new URL("../workflows/update-pins.yml", import.meta.url), "utf8"));
@@ -566,7 +623,28 @@ test("workflow runs trusted default-branch code with scoped permissions", () => 
   assert.equal(checkout.with.ref, "${{ github.event.repository.default_branch }}");
   assert.equal(checkout.with["persist-credentials"], false);
   assert.equal(workflow.jobs.validate.steps.at(-1).run, "node .github/scripts/pin-validation.mjs");
-
+  assert.deepEqual(workflow.jobs.validate.environment, { name: "pin-automation", deployment: false });
+  const appStep = workflow.jobs.validate.steps.find((step) => step.id === "app");
+  assert.equal(workflow.jobs.validate.steps.indexOf(appStep), workflow.jobs.validate.steps.length - 2);
+  assert.match(appStep.uses, /^actions\/create-github-app-token@[0-9a-f]{40}$/);
+  assert.equal(appStep.if, "vars.PIN_APP_CLIENT_ID != ''");
+  assert.deepEqual(appStep.with, {
+    "client-id": "${{ vars.PIN_APP_CLIENT_ID }}",
+    "private-key": "${{ secrets.PIN_APP_PRIVATE_KEY }}",
+    "permission-contents": "write",
+    "permission-pull-requests": "write",
+  });
+  const completeEnv = workflow.jobs.validate.steps.at(-1).env;
+  assert.equal(completeEnv.GH_TOKEN, "${{ github.token }}");
+  assert.equal(completeEnv.PIN_APP_TOKEN, "${{ steps.app.outputs.token }}");
+  for (const env of [completeEnv, validate.jobs["validate-pin"].steps.at(-1).env]) {
+    const login = (clientId) => runInNewContext(env.PIN_BOT_LOGIN.replace(/^\$\{\{\s*|\s*\}\}$/g, ""), {
+      vars: { PIN_APP_CLIENT_ID: clientId, PIN_APP_SLUG: "copilot-evals-management" },
+      format: (template, value) => template.replace("{0}", value),
+    });
+    assert.equal(login("client"), "copilot-evals-management[bot]");
+    assert.equal(login(""), "github-actions[bot]");
+  }
   const pinJob = validate.jobs["validate-pin"];
   assert.match(pinJob.if, /github\.repository == 'github\/plugin-marketplace-starter'/);
   assert.deepEqual(pinJob.permissions, { contents: "read", "pull-requests": "read" });
@@ -579,7 +657,7 @@ test("workflow runs trusted default-branch code with scoped permissions", () => 
   assert.match(validate.jobs.lint.steps[0].if, /needs\.validate-pin\.result/);
 });
 
-test("only eligible successful pin dispatches enter shared completion concurrency or allocate a runner", () => {
+test("only eligible successful pin runs enter shared completion concurrency or allocate a runner", () => {
   const workflow = parse(readFileSync(new URL("../workflows/complete-pin-validation.yml", import.meta.url), "utf8"));
   const run = {
     id: 99, event: "workflow_dispatch", head_branch: branch, conclusion: "success",
@@ -587,7 +665,11 @@ test("only eligible successful pin dispatches enter shared completion concurrenc
   };
   const cases = [
     { allowed: true },
+    { allowed: true, clientId: "client" },
     { change: { event: "pull_request" } },
+    { change: { event: "pull_request" }, clientId: "client", allowed: true },
+    { change: { event: "push" }, clientId: "client" },
+    { change: { event: "pull_request", conclusion: "failure" }, clientId: "client" },
     { change: { conclusion: "failure" } },
     { change: { conclusion: "cancelled" } },
     { change: { head_branch: "feature" } },
@@ -595,10 +677,10 @@ test("only eligible successful pin dispatches enter shared completion concurrenc
     { enabled: "false" },
     { repository: "other/marketplace" },
   ];
-  for (const { change, enabled = "true", repository = repo, allowed = false } of cases) {
+  for (const { change, enabled = "true", repository = repo, allowed = false, clientId = "" } of cases) {
     const context = {
       github: { repository, event: { workflow_run: { ...run, ...change } } },
-      vars: { PIN_AUTOMATION: enabled },
+      vars: { PIN_AUTOMATION: enabled, PIN_APP_CLIENT_ID: clientId },
       format: (template, value) => template.replace("{0}", value),
     };
     const expression = workflow.concurrency.group.replace(/^\$\{\{\s*|\s*\}\}$/g, "");

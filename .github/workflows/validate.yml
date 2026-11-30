@@ -36,6 +36,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
+          PIN_BOT_LOGIN: ${{ vars.PIN_APP_CLIENT_ID != '' && format('{0}[bot]', vars.PIN_APP_SLUG) || 'github-actions[bot]' }}
           PIN_VALIDATION_EVENT: ${{ github.event_name }}
           PIN_PR_NUMBER: ${{ github.event.pull_request.number }}
           PIN_PR_BRANCH: ${{ github.event_name == 'pull_request' && github.head_ref || github.ref_name }}

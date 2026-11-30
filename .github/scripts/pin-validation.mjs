@@ -3,10 +3,9 @@ import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { githubApi } from "./check-remote-pins.mjs";
-import { ACTION_PIN, BRANCH, hasMaintainerHold, parseActionPin, planUpdate, MANUAL_STATUS, verifyForwardRelease } from "./update-pins.mjs";
+import { ACTION_PIN, BRANCH, appMode, botLogin, hasMaintainerHold, parseActionPin, planUpdate, MANUAL_STATUS, verifyForwardRelease } from "./update-pins.mjs";
 
 const canonical = "github/plugin-marketplace-starter";
-const bot = "github-actions[bot]";
 
 function parseStableVersion(version) {
   const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(version);
@@ -114,6 +113,7 @@ function getPullRequest(api, repo, branch) {
 }
 
 function verifyPinPr(api, repo, pr, headBranch, headSha, defaultBranch) {
+  const bot = botLogin();
   if (!validPr(pr, repo, defaultBranch, bot)) throw new Error("Pin PR isn't open from the expected automation identity and base.");
   if (pr.head?.ref !== headBranch || pr.head?.sha !== headSha) throw new Error("Pin PR head doesn't match the inspected head.");
   const commit = getJson(api, `repos/${repo}/commits/${headSha}`);
@@ -168,13 +168,16 @@ export function verifyCurrentPinPr({ api = githubApi, repo, event, prNumber, bra
   return `Validated pin PR #${pr.number} at ${headSha}.`;
 }
 
-export function completePinValidation({ api = githubApi, repo, runId, execute = run }) {
+export function completePinValidation({ api = githubApi, repo, runId, execute = run, appToken = process.env.PIN_APP_TOKEN }) {
   if (repo !== canonical || !/^\d+$/.test(String(runId ?? ""))) throw new Error("Invalid repository or workflow run ID.");
+  const bot = botLogin();
+  const app = appMode();
   const workflow = getJson(api, `repos/${repo}/actions/workflows/validate.yml`);
   if (workflow.path !== ".github/workflows/validate.yml") throw new Error("Unexpected Validate workflow path.");
   const runData = getJson(api, `repos/${repo}/actions/runs/${runId}`);
   if (runData.workflow_id !== workflow.id || runData.path !== workflow.path) throw new Error("Validate run did not come from the expected workflow.");
-  if (runData.event !== "workflow_dispatch" || runData.head_branch !== BRANCH) {
+  const trustedEvent = runData.event === "workflow_dispatch" || app && runData.event === "pull_request";
+  if (!trustedEvent || runData.head_branch !== BRANCH) {
     return "Skipped a Validate run unrelated to pin automation.";
   }
   if (runData.repository?.full_name !== repo || runData.head_repository?.full_name !== repo || !/^[0-9a-f]{40}$/.test(runData.head_sha ?? "")) {
@@ -189,6 +192,20 @@ export function completePinValidation({ api = githubApi, repo, runId, execute = 
   if (!Array.isArray(jobs) || !jobs.some((job) => job.name === "lint" && job.conclusion === "success") || jobs.some((job) => job.conclusion !== "success")) throw new Error("Validate did not finish with every job, including lint, successful.");
   const { pr: current, autoMergeEligible } = verifyPinPr(api, repo, pr, runData.head_branch, runData.head_sha, defaultBranch);
   const number = current.number;
+  if (app) {
+    // Without a human reviewer, bind the merged change to this exact head: up to date, and only pin files changed.
+    const comparison = getJson(api, `repos/${repo}/compare/${encodeURIComponent(defaultBranch)}...${runData.head_sha}`);
+    if (comparison.behind_by !== 0) {
+      return `Skipped pin PR #${number} because its head is behind ${defaultBranch}; the updater refreshes it.`;
+    }
+    if (!Array.isArray(comparison.files) || !comparison.files.length ||
+        comparison.files.some((file) => file.status !== "modified" || !["marketplace.json", ACTION_PIN].includes(file.filename))) {
+      throw new Error(`Pin PR head changes files other than the pins compared with ${defaultBranch}.`);
+    }
+    if (!appToken) throw new Error("App mode requires PIN_APP_TOKEN to merge.");
+    execute("gh", ["api", "--method", "PUT", `repos/${repo}/pulls/${number}/merge`, "-f", "merge_method=squash", "-f", `sha=${runData.head_sha}`], { env: { ...process.env, GH_TOKEN: appToken } });
+    return `Merged verified pin PR #${number} at ${runData.head_sha}.`;
+  }
   const held = autoMergeEligible && hasMaintainerHold(api, repo, number);
   if (!autoMergeEligible && current.auto_merge?.enabled_by?.login === bot) {
     execute("gh", ["pr", "merge", String(number), "-R", repo, "--disable-auto"]);
@@ -204,8 +221,8 @@ export function completePinValidation({ api = githubApi, repo, runId, execute = 
   return `Enabled auto-merge for verified pin PR #${number} at ${runData.head_sha}.`;
 }
 
-function run(command, args) {
-  const result = spawnSync(command, args, { stdio: "inherit" });
+function run(command, args, options = {}) {
+  const result = spawnSync(command, args, { stdio: "inherit", ...options });
   if (result.error || result.status !== 0) throw new Error(`${command} failed (exit ${result.status ?? result.error?.code}).`);
 }
 

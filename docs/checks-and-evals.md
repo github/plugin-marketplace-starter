@@ -80,7 +80,9 @@ the pinned parent, and the new parent is on the default branch. The Action must
 always be ahead. Like the ahead check, this trusts that each release tag resolves
 to the commit `github/evals` published.
 
-The workflow uses only `GITHUB_TOKEN`; no App key or environment is needed.
+By default the workflow uses only `GITHUB_TOKEN`; no App key is needed. This
+keyless mode needs the maintainer steps below for every pin PR. The optional
+zero-touch App mode, described after them, needs none.
 When `PIN_AUTOMATION` is `true`, it checks every 30 minutes. Manual dispatch
 defaults to a dry run. A non-dry run opens or updates one PR from
 `automation/update-plugin-pin` and dispatches `Validate` on that branch. The
@@ -90,8 +92,8 @@ maintainer dispatched completes; the updater's own dispatch doesn't start it
 (see the maintainer steps below). It
 allocates a runner and shares the updater's concurrency group only for successful
 same-repository pin-branch dispatches while automation is enabled. Failed,
-PR-triggered and unrelated completions cannot replace a pending eligible
-completion in that group.
+unrelated and, in keyless mode, PR-triggered completions cannot replace a
+pending eligible completion in that group.
 It confirms the exact successful workflow run and PR head, publishes the required
 `lint` commit status from GitHub Actions for that SHA, and enables squash
 auto-merge unless the Action update is a prerelease. A blocked plan disables auto-merge on an existing pin PR; an
@@ -157,6 +159,36 @@ variable; the keyless workflow does not inspect or change ruleset settings. The
 Validate run; the auto-merge path for a non-prerelease Action has not. The
 automation does not review upstream releases for you; see
 [remote pin rules](../plugins/marketplace-maintainer/skills/update-remote-pins/references/remote-pins.md).
+
+**Zero-touch App mode.** To remove every maintainer step, an administrator:
+
+1. Installs a GitHub App on the repository with read and write access to
+   Actions, Contents and Pull requests.
+2. Stores the App's private key as the `PIN_APP_PRIVATE_KEY` secret in the
+   `pin-automation` environment, limited to the default branch.
+3. Lets the App bypass, in pull-request mode, only the ruleset that requires
+   CodeOwner approval. The required `lint` check from GitHub Actions and the
+   up-to-date rule stay in a separate ruleset that the App can't bypass.
+4. Closes any open pin PR and deletes the `automation/update-plugin-pin` branch,
+   since each mode refuses commits from the other mode's bot.
+5. Sets repository variables `PIN_APP_CLIENT_ID` (the App's client ID) and
+   `PIN_APP_SLUG` (its slug).
+
+The updater then mints a short-lived App token and pushes the branch and opens
+or updates the PR as `<slug>[bot]`. Unlike `GITHUB_TOKEN` events, App events
+start workflows, so Validate runs on the PR's `pull_request` event, and its
+`lint` job satisfies the required check. When that run succeeds, Complete pin
+validation runs the same trusted checks as keyless mode, including the bot
+author and committer, every Validate job and the recomputed combined plan. It
+also compares the exact head with the default branch, requires it to be up to
+date and to change only the pin files, then squash-merges that head with the
+App token. It skips a stale head; the next updater run rebuilds it on the
+current default branch. App mode needs no human approval, separate `lint`
+commit status or GitHub auto-merge, and merges Action prereleases too. To hold a pin PR, convert
+it to a draft; the updater and the completion gate leave drafts alone. Only
+jobs running default-branch code receive the App key; Validate never does. To
+return to keyless mode, repeat step 4 and unset `PIN_APP_CLIENT_ID`. App mode
+has not yet been verified live.
 
 Remote checks prefer a root manifest declaring a supported Agent Plugins schema
 (1.0.0 or 1.1.0); unsupported Agent Plugins versions fail. Otherwise they use

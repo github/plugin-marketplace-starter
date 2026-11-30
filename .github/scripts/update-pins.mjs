@@ -8,7 +8,7 @@ export const BRANCH = "automation/update-plugin-pin";
 export const ACTION_PIN = ".github/evals-action.pin";
 export const MANUAL_STATUS = "Validate passed; Action prerelease requires a manual merge.";
 const pinFiles = ["marketplace.json", ACTION_PIN];
-const bot = "github-actions[bot]";
+const ACTIONS_BOT = "github-actions[bot]";
 const safeReleaseTag = (tag) => typeof tag === "string" && /^[A-Za-z0-9._-]+$/.test(tag);
 class PinBlocked extends Error {}
 
@@ -26,6 +26,15 @@ function getJson(api, endpoint, query) {
   if (response.status !== 200) throw new PinBlocked(`${endpoint}: GitHub API returned HTTP ${response.status}.`);
   return parseApiJson(response.body, endpoint);
 }
+
+// App mode publishes and merges pin PRs as a GitHub App bot so no maintainer step is needed.
+export function botLogin() {
+  const login = process.env.PIN_BOT_LOGIN || ACTIONS_BOT;
+  if (!/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\[bot\]$/.test(login)) throw new Error("PIN_BOT_LOGIN must be a GitHub App bot login.");
+  return login;
+}
+
+export const appMode = () => botLogin() !== ACTIONS_BOT;
 
 // GitHub records squash and rebase auto-merge enablement as distinct event types.
 const AUTO_MERGE_ENABLED_EVENTS = new Set(["AutoMergeEnabledEvent", "AutoSquashEnabledEvent", "AutoRebaseEnabledEvent"]);
@@ -50,7 +59,12 @@ export function hasMaintainerHold(api, repo, number) {
       (event.disabler !== null && (typeof event.disabler?.login !== "string" || !event.disabler.login))) {
     throw new Error("Could not verify auto-merge history.");
   }
-  return event.disabler !== null && event.disabler.login !== bot;
+  return event.disabler !== null && event.disabler.login !== botLogin();
+}
+
+// App mode merges without GitHub auto-merge, so a maintainer holds a pin PR by converting it to a draft.
+function isHeld(api, repo, pr) {
+  return appMode() ? pr.draft === true : hasMaintainerHold(api, repo, pr.number);
 }
 
 const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -165,7 +179,8 @@ export function planUpdate({ text, actionText, api = githubApi }) {
       actionText: action ? `${action.to.tag} ${action.to.sha}\n` : actionText,
       changes,
       title: changes.length ? `chore(deps): update ${changes.map((c) => `${c.repo} to ${c.to.tag}`).join(" and ")}` : "",
-      body: changes.map((c) => `- ${c.repo}: ${c.from.tag} to ${c.to.tag} ([changes](https://github.com/${c.repo}/compare/${c.from.sha}..${c.to.sha})).\n`).join("") + "\nCodeOwner approval and required checks are mandatory.\n",
+      body: changes.map((c) => `- ${c.repo}: ${c.from.tag} to ${c.to.tag} ([changes](https://github.com/${c.repo}/compare/${c.from.sha}..${c.to.sha})).\n`).join("") +
+        (appMode() ? "\nMerges automatically after every Validate check passes on this exact head. Convert it to a draft to hold it.\n" : "\nCodeOwner approval and required checks are mandatory.\n"),
     };
   } catch (error) {
     if (!(error instanceof PinBlocked)) throw error;
@@ -181,6 +196,7 @@ function run(command, args, options = {}) {
 
 export function planPublish({ main, localTree, remote }) {
   if (!remote) return "push";
+  const bot = botLogin();
   if (remote.authors.some((author) => author !== bot)) throw new Error(`${BRANCH} contains commits not authored and committed by ${bot}.`);
   return remote.tree === localTree && remote.aheadBy === 1 && remote.behindBy === 0 && remote.parents.length === 1 && remote.parents[0] === main ? "skip" : "push";
 }
@@ -190,6 +206,7 @@ function openPr(api, repo) {
   const prs = getJson(api, `repos/${repo}/pulls?state=open&head=${owner}:${encodeURIComponent(BRANCH)}`);
   if (prs.length > 1) throw new Error(`More than one open PR uses ${BRANCH}.`);
   const pr = prs[0];
+  const bot = botLogin();
   if (pr && (pr.user?.login !== bot || pr.user?.type !== "Bot" || pr.head?.repo?.full_name !== repo || pr.base?.ref !== pr.base?.repo?.default_branch)) {
     throw new Error(`Open PR #${pr.number} is not the expected ${bot} PR against the default branch.`);
   }
@@ -205,7 +222,7 @@ function reconcileOpenPr(api, repo, execute, { blocked, dryRun }) {
   if (current.state !== "open" || current.head?.sha !== pr.head?.sha) throw new Error(`Open PR #${pr.number} changed during pin-plan reconciliation.`);
   if (current.auto_merge) execute("gh", ["pr", "merge", String(pr.number), "-R", repo, "--disable-auto"]);
   if (blocked) return `Pin PR #${pr.number} will not auto-merge because the release plan is blocked.`;
-  if (hasMaintainerHold(api, repo, pr.number)) return `Pin PR #${pr.number} is held by a maintainer; leaving it open.`;
+  if (isHeld(api, repo, current)) return `Pin PR #${pr.number} is held by a maintainer; leaving it open.`;
   const beforeClose = getJson(api, endpoint);
   if (beforeClose.state !== "open" || beforeClose.head?.sha !== pr.head?.sha) throw new Error(`Open PR #${pr.number} changed before stale pin-plan cleanup.`);
   execute("gh", ["pr", "close", String(pr.number), "-R", repo, "--comment", "Closing obsolete pin PR because the current release plan has no update."]);
@@ -222,11 +239,12 @@ function remoteBranch(api, repo, main) {
   return { sha: commit.sha, tree: commit.commit.tree.sha, parents: commit.parents.map((parent) => parent.sha), aheadBy: comparison.ahead_by, behindBy: comparison.behind_by, authors: comparison.commits.flatMap((entry) => [entry.author?.login, entry.committer?.login]) };
 }
 
-function currentValidationRun(api, repo, head) {
-  const result = getJson(api, `repos/${repo}/actions/workflows/validate.yml/runs?branch=${encodeURIComponent(BRANCH)}&event=workflow_dispatch&per_page=100`);
+function currentValidationRun(api, repo, head, events = ["workflow_dispatch"]) {
+  const eventFilter = events.length === 1 ? `&event=${events[0]}` : "";
+  const result = getJson(api, `repos/${repo}/actions/workflows/validate.yml/runs?branch=${encodeURIComponent(BRANCH)}${eventFilter}&per_page=100`);
   if (!Array.isArray(result.workflow_runs)) throw new Error("Validate workflow-runs response is not an array.");
   const matching = result.workflow_runs.filter((run) =>
-    run.event === "workflow_dispatch" &&
+    events.includes(run.event) &&
     run.head_branch === BRANCH &&
     run.head_sha === head,
   );
@@ -244,6 +262,7 @@ function completionHasTakenEffect(api, repo, pr, head, validation) {
   if (typeof validation.html_url !== "string" || !validation.html_url || validation.conclusion !== "success") return false;
   const statuses = getJson(api, `repos/${repo}/commits/${head}/statuses?per_page=100`);
   if (!Array.isArray(statuses)) throw new Error("Commit statuses response is not an array.");
+  const bot = botLogin();
   return statuses.some((status) =>
     status.context === "lint" &&
     status.state === "success" &&
@@ -253,10 +272,18 @@ function completionHasTakenEffect(api, repo, pr, head, validation) {
   );
 }
 
+function commitEmail(api, bot) {
+  if (!appMode()) return "41898282+github-actions[bot]@users.noreply.github.com";
+  const user = getJson(api, `users/${encodeURIComponent(bot)}`);
+  if (user.login !== bot || user.type !== "Bot" || !Number.isSafeInteger(user.id) || user.id <= 0) throw new Error(`${bot} is not a GitHub App bot account.`);
+  return `${user.id}+${bot}@users.noreply.github.com`;
+}
+
 export function publish(api, repo, { title, bodyFile, execute = run, wait = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms) }) {
   if (!title || !bodyFile || !process.env.GH_TOKEN) throw new Error("Publication requires a title, body file, and GH_TOKEN.");
+  const bot = botLogin();
   const pr = openPr(api, repo);
-  if (pr && hasMaintainerHold(api, repo, pr.number)) return `Pin PR #${pr.number} is held by a maintainer; no update or validation was dispatched.`;
+  if (pr && isHeld(api, repo, pr)) return `Pin PR #${pr.number} is held by a maintainer; no update or validation was dispatched.`;
   const base = pr?.base.ref ?? getJson(api, `repos/${repo}`).default_branch;
   const main = execute("git", ["rev-parse", "HEAD"]);
   const remote = remoteBranch(api, repo, main);
@@ -264,7 +291,7 @@ export function publish(api, repo, { title, bodyFile, execute = run, wait = (ms)
   if (!execute("git", ["status", "--porcelain", "--", ...pinFiles])) throw new Error("No pin change to publish.");
   if (remote) planPublish({ main, localTree: "", remote });
   execute("git", ["add", "--", ...pinFiles]);
-  execute("git", ["-c", `user.name=${bot}`, "-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com", "commit", "--quiet", "--only", "-m", title, "--", ...pinFiles]);
+  execute("git", ["-c", `user.name=${bot}`, "-c", `user.email=${commitEmail(api, bot)}`, "commit", "--quiet", "--only", "-m", title, "--", ...pinFiles]);
   const localHead = execute("git", ["rev-parse", "HEAD"]);
   const decision = planPublish({ main, localTree: execute("git", ["rev-parse", "HEAD^{tree}"]), remote });
   if (decision === "push") {
@@ -288,6 +315,15 @@ export function publish(api, repo, { title, bodyFile, execute = run, wait = (ms)
     current = openPr(api, repo);
   }
   if (!current || current.head?.sha !== publishedHead) throw new Error(`No open PR found at the published ${BRANCH} head.`);
+  if (appMode()) {
+    // App pushes and PR creation start Validate through pull_request events; dispatch only to retry an unchanged head.
+    const awaiting = `Pin PR #${current.number} is awaiting Validate; it merges automatically after every check passes.`;
+    if (decision === "push" || !pr) return awaiting;
+    const validation = currentValidationRun(api, repo, publishedHead, ["pull_request", "workflow_dispatch"]);
+    if (validation && ["queued", "in_progress", "waiting"].includes(validation.status)) return `Pin PR #${current.number} already has a current-head Validate run.`;
+    execute("gh", ["workflow", "run", "validate.yml", "-R", repo, "--ref", BRANCH]);
+    return awaiting;
+  }
   const existingValidation = decision === "skip" && pr ? currentValidationRun(api, repo, publishedHead) : undefined;
   const validationActive = existingValidation && ["queued", "in_progress", "waiting"].includes(existingValidation.status);
   const completionApplied = existingValidation?.status === "completed" && completionHasTakenEffect(api, repo, current, publishedHead, existingValidation);

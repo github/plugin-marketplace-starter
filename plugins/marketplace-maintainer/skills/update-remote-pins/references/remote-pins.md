@@ -76,13 +76,14 @@ pin; don't change the SHA just to make the check pass.
 
 ## Keep pins current
 
-The starter provides opt-in, keyless pin automation through
+The starter provides opt-in pin automation through
 `.github/workflows/update-pins.yml`, gated by the `PIN_AUTOMATION` repository
 variable. It proposes newer published `github/evals` Plugin and
 `github/evals-action` releases together on one pull request. The Plugin is
 pinned in `marketplace.json`; the Action tag and full SHA live in
 `.github/evals-action.pin`, not in an editable workflow step. A blocked release
 or non-forward commit on either side blocks the whole proposal.
+By default it is keyless and uses only `GITHUB_TOKEN`.
 The publisher dispatches `Validate`, but GitHub doesn't start workflow runs for
 events caused by `GITHUB_TOKEN`, so that run never starts the completion
 workflow. A maintainer approves any waiting PR Validate run and dispatches
@@ -107,6 +108,19 @@ bridge has been verified live with a maintainer-dispatched Validate run (the
 non-prerelease auto-merge path has not), and the keyless workflow
 doesn't inspect or change ruleset settings. These automations do not review
 upstream changes for you.
+
+For zero-touch updates, an administrator can instead run the automation as a
+GitHub App: install it with Actions, Contents and Pull requests write access,
+store its key as `PIN_APP_PRIVATE_KEY` in the default-branch-only
+`pin-automation` environment, let it bypass only the CodeOwner-approval
+ruleset in pull-request mode (keeping the strict `lint` check in a ruleset it
+can't bypass), close any open pin PR and delete its branch, and set the
+`PIN_APP_CLIENT_ID` and `PIN_APP_SLUG` variables. The App bot then opens the
+PR, Validate runs on its `pull_request` event, and the completion workflow
+repeats the same trusted checks, requires an up-to-date head that changes only
+the pin files and squash-merges that exact head, prereleases included, with no
+human step. Convert a pin PR to a draft to hold it. App mode has not yet been
+verified live.
 
 The starter's automation is specific to its own catalog and workflow files.
 Other marketplaces, new remote entries, branch or untagged refs, and different
