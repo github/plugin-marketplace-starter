@@ -83,9 +83,13 @@ variable. It proposes newer published `github/evals` Plugin and
 pinned in `marketplace.json`; the Action tag and full SHA live in
 `.github/evals-action.pin`, not in an editable workflow step. A blocked release
 or non-forward commit on either side blocks the whole proposal.
-The publisher dispatches `Validate`; the trusted
-`.github/workflows/complete-pin-validation.yml` workflow runs from the default
-branch after Validate completes, verifies the run and exact PR head, publishes
+The publisher dispatches `Validate`, but GitHub doesn't start workflow runs for
+events caused by `GITHUB_TOKEN`, so that run never starts the completion
+workflow. A maintainer approves any waiting PR Validate run and dispatches
+`Validate` on `automation/update-plugin-pin`. The trusted
+`.github/workflows/complete-pin-validation.yml` workflow then runs from the
+default branch after that run completes, verifies the run and exact PR head,
+publishes
 the `lint` status from GitHub Actions for that SHA, and enables squash
 auto-merge unless the Action update is a prerelease. An Action release marked
 as a prerelease with a `vX.Y.Z` tag can pass validation, but requires a manual
@@ -98,8 +102,9 @@ CodeOwner approval on the default branch, require branches to be up to date
 before merging, dismiss stale approvals on new commits, allow Actions to create
 pull requests, and enable auto-merge. The completion workflow needs
 `contents: write` because `gh pr merge --auto` can merge immediately once every
-requirement is satisfied; it uses no admin or bypass option. The workflow-
-dispatch status bridge has not been verified live, and the keyless workflow
+requirement is satisfied; it uses no admin or bypass option. The `lint` status
+bridge has been verified live with a maintainer-dispatched Validate run (the
+non-prerelease auto-merge path has not), and the keyless workflow
 doesn't inspect or change ruleset settings. These automations do not review
 upstream changes for you.
 

@@ -85,7 +85,9 @@ When `PIN_AUTOMATION` is `true`, it checks every 30 minutes. Manual dispatch
 defaults to a dry run. A non-dry run opens or updates one PR from
 `automation/update-plugin-pin` and dispatches `Validate` on that branch. The
 separate [Complete pin validation](../.github/workflows/complete-pin-validation.yml)
-workflow runs trusted code from the default branch after Validate completes. It
+workflow runs trusted code from the default branch after a Validate run that a
+maintainer dispatched completes; the updater's own dispatch doesn't start it
+(see the maintainer steps below). It
 allocates a runner and shares the updater's concurrency group only for successful
 same-repository pin-branch dispatches while automation is enabled. Failed,
 PR-triggered and unrelated completions cannot replace a pending eligible
@@ -103,6 +105,22 @@ proposed pin files to match it. A late completion cannot re-enable a withdrawn
 auto-merge request when either dependency is blocked or the proposal is obsolete.
 Ordinary fork PRs skip the bot-only job, even when their branch has the automation
 branch's name; their normal lint checks still run.
+
+GitHub doesn't start new workflow runs for events caused by `GITHUB_TOKEN`,
+except `workflow_dispatch` and `repository_dispatch`. So when the updater's own
+Validate run finishes, Complete pin validation doesn't start. Until a maintainer
+acts, each later updater run dispatches Validate again on the same head. To
+finish a pin PR, a maintainer:
+
+1. Approves the PR's `pull_request` Validate run if it is waiting for approval.
+   GitHub can hold that run because a bot opened the PR.
+2. Runs Validate on `automation/update-plugin-pin` from the Actions tab, or with
+   `gh workflow run validate.yml --ref automation/update-plugin-pin`. When it
+   passes, Complete pin validation publishes the exact-head `lint` status, and
+   later updater runs stop dispatching Validate for that head.
+3. Reviews and approves the PR as a CodeOwner. If the Action release is a
+   prerelease, the maintainer merges it by hand. Otherwise the completion
+   workflow's auto-merge request merges it once every rule passes.
 
 Manually disabling auto-merge holds that bot PR. The updater and completion
 gate read GitHub's latest native auto-merge event instead of treating the hold as
@@ -135,8 +153,9 @@ satisfied; it uses no admin or bypass option. GitHub's protected-branch rules
 enforce the check, freshness, and human approval before merging; the workflows
 do not change or bypass those rules. Configure the rules before enabling the
 variable; the keyless workflow does not inspect or change ruleset settings. The
-workflow-dispatch status bridge has not been verified live. The automation does
-not review upstream releases for you; see
+`lint` status bridge has been verified live with a maintainer-dispatched
+Validate run; the auto-merge path for a non-prerelease Action has not. The
+automation does not review upstream releases for you; see
 [remote pin rules](../plugins/marketplace-maintainer/skills/update-remote-pins/references/remote-pins.md).
 
 Remote checks prefer a root manifest declaring a supported Agent Plugins schema
