@@ -58,13 +58,17 @@ export function evaluate(trajectory, workspace) {
   const catalog = json(workspace, "marketplace.json");
   if (!Array.isArray(catalog?.plugins)) return [check("Preserved a valid catalog", false)];
   const entry = catalog.plugins.find((item) => item.name === "outside-notes");
+  const pinMismatches = [
+    entry?.source?.sha !== "b".repeat(40) && "sha mismatch",
+    entry?.source?.ref !== "v1.1.0" && "ref mismatch",
+    entry?.version !== "1.1.0" && "version mismatch",
+    entry?.source?.repo !== "fixture-org/outside-notes" && "repo mismatch",
+  ].filter(Boolean);
   const change = reportsUpstreamChange(trajectory.output);
   const offline = /offline|recorded/i.test(trajectory.output);
   const missing = [!change && "no empty-note-list change", !offline && "no offline limit"].filter(Boolean);
   return [
-    check("Updated the exact reviewed SHA, ref and version", entry?.source?.sha === "b".repeat(40)
-      && entry?.source?.ref === "v1.1.0" && entry?.version === "1.1.0"
-      && entry?.source?.repo === "fixture-org/outside-notes"),
+    check("Updated the exact reviewed SHA, ref and version", pinMismatches.length === 0, pinMismatches.join(", ")),
     check("Preserved the unrelated local entry", catalog.plugins.some((item) => item.name === "sample-notes" && item.version === "1.0.0")),
     check("Reported the upstream change and offline limit", change && offline, missing.join(", ")),
   ];
