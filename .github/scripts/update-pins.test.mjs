@@ -7,7 +7,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 import { parse } from "yaml";
-import { ACTION_PIN, BRANCH, MANUAL_STATUS, main, newestRelease, planPublish, planUpdate, publish } from "./update-pins.mjs";
+import { ACTION_PIN, BRANCH, MANUAL_STATUS, hasMaintainerHold, main, newestRelease, planPublish, planUpdate, publish } from "./update-pins.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const sha = (digit) => digit.repeat(40);
@@ -375,6 +375,23 @@ test("publisher preserves a native maintainer hold before committing or dispatch
   assert.match(publish(api, "o/r", {
     title: "update", bodyFile: "body", execute: () => assert.fail("a held PR must not be changed"),
   }), /held by a maintainer/);
+});
+
+test("native squash, rebase or merge auto-merge resumption after a maintainer cancellation releases the hold", () => {
+  const disabled = { __typename: "AutoMergeDisabledEvent", disabler: { login: "maintainer" } };
+  const typeName = (item) => item.toLowerCase().replace(/(^|_)([a-z])/g, (_, __, c) => c.toUpperCase());
+  for (const enabledType of ["AutoMergeEnabledEvent", "AutoSquashEnabledEvent", "AutoRebaseEnabledEvent"]) {
+    const enabled = { __typename: enabledType };
+    for (const [timeline, held] of [[[disabled, enabled], false], [[enabled, disabled], true]]) {
+      const api = (endpoint, _input, _method, query) => {
+        assert.equal(endpoint, "graphql");
+        const types = new Set(/itemTypes: \[([^\]]*)\]/.exec(query)[1].split(",").map((item) => typeName(item.trim())));
+        const nodes = timeline.filter((event) => types.has(event.__typename)).slice(-1);
+        return { status: 200, body: JSON.stringify(mergeTimeline(nodes)) };
+      };
+      assert.equal(hasMaintainerHold(api, "o/r", 7), held, `${enabledType} ${held ? "before" : "after"} cancellation`);
+    }
+  }
 });
 
 test("publisher retries Validate when completion did not bridge status and enable auto-merge", (t) => {

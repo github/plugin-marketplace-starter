@@ -27,13 +27,16 @@ function getJson(api, endpoint, query) {
   return parseApiJson(response.body, endpoint);
 }
 
+// GitHub records squash and rebase auto-merge enablement as distinct event types.
+const AUTO_MERGE_ENABLED_EVENTS = new Set(["AutoMergeEnabledEvent", "AutoSquashEnabledEvent", "AutoRebaseEnabledEvent"]);
+
 export function hasMaintainerHold(api, repo, number) {
   if (!Number.isSafeInteger(number) || number < 1) throw new Error("Invalid PR number for auto-merge history.");
   const [owner, name] = repo.split("/");
   const result = getJson(api, "graphql", `query {
     repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) {
       pullRequest(number: ${number}) {
-        timelineItems(last: 1, itemTypes: [AUTO_MERGE_DISABLED_EVENT, AUTO_MERGE_ENABLED_EVENT]) {
+        timelineItems(last: 1, itemTypes: [AUTO_MERGE_DISABLED_EVENT, AUTO_MERGE_ENABLED_EVENT, AUTO_SQUASH_ENABLED_EVENT, AUTO_REBASE_ENABLED_EVENT]) {
           nodes { __typename ... on AutoMergeDisabledEvent { disabler { login } } }
         }
       }
@@ -41,7 +44,7 @@ export function hasMaintainerHold(api, repo, number) {
   }`);
   const events = result?.data?.repository?.pullRequest?.timelineItems?.nodes;
   if (result?.errors || !Array.isArray(events) || events.length > 1) throw new Error("Could not verify auto-merge history.");
-  if (!events.length || events[0]?.__typename === "AutoMergeEnabledEvent") return false;
+  if (!events.length || AUTO_MERGE_ENABLED_EVENTS.has(events[0]?.__typename)) return false;
   const event = events[0];
   if (event?.__typename !== "AutoMergeDisabledEvent" ||
       (event.disabler !== null && (typeof event.disabler?.login !== "string" || !event.disabler.login))) {
