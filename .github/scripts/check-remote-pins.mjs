@@ -8,10 +8,14 @@ const supportedSchemas = new Set(["1.0.0", "1.1.0"].map((version) => `https://ag
 // Copilot CLI's plugin reference (github/docs@8e7396e); legacy order also tested in d838c30^.
 const legacyManifestPaths = [".plugin/plugin.json", "plugin.json", ".github/plugin/plugin.json", ".claude-plugin/plugin.json"];
 
-export function githubApi(endpoint, run = spawnSync, method = "GET") {
+export function githubApi(endpoint, run = spawnSync, method = "GET", query) {
   if (!["GET", "POST"].includes(method)) throw new Error(`Unsupported GitHub API method ${method}.`);
+  if (query !== undefined && (endpoint !== "graphql" || method !== "POST" || typeof query !== "string")) {
+    throw new Error("A GraphQL query requires a POST to graphql.");
+  }
   const args = ["api", endpoint, "--include", "-H", `Accept: ${method === "POST" ? "application/vnd.github+json" : "application/vnd.github.raw+json"}`];
   if (method === "POST") args.push("-X", method, "-H", "X-GitHub-Api-Version: 2026-03-10");
+  if (query !== undefined) args.push("-f", `query=${query}`);
   const result = run("gh", args, {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],

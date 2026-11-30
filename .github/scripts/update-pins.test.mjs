@@ -23,9 +23,10 @@ const marketplace = `${JSON.stringify({
 }, null, 2)}\n`;
 const release = (tag_name, extra = {}) => ({ tag_name, draft: false, prerelease: true, ...extra });
 const bot = "github-actions[bot]";
+const mergeTimeline = (nodes = []) => ({ data: { repository: { pullRequest: { timelineItems: { nodes } } } } });
 
 function fakeApi(routes) {
-  routes = { [actionReleases]: [release("v0.2.1")], ...routes };
+  routes = { [actionReleases]: [release("v0.2.1")], graphql: mergeTimeline(), ...routes };
   const calls = [];
   const api = (endpoint) => {
     calls.push(endpoint);
@@ -51,6 +52,27 @@ test("planner updates only the plugin pin to a newer forward release", () => {
   assert.deepEqual(JSON.parse(plan.text).plugins[0], JSON.parse(marketplace).plugins[0]);
   assert.match(plan.body, new RegExp(`compare/${sha("1")}\\.\\.\\.${sha("2")}`));
   assert.match(plan.title, /copilot-evals-v0\.24\.68/);
+});
+
+test("malformed selected release responses block the combined plan", () => {
+  for (const endpoint of [
+    "repos/github/evals/releases/tags/copilot-evals-v0.24.60",
+    "repos/github/evals/commits/copilot-evals-v0.24.68",
+    `repos/github/evals/compare/${sha("1")}...${sha("2")}`,
+  ]) {
+    const baseline = upstream();
+    const api = (path) => {
+      if (path === endpoint) return { status: 200, body: "null" };
+      if (endpoint.includes("/releases/tags/") && path === "repos/github/evals/releases?per_page=100&page=1") {
+        return { status: 200, body: "[]" };
+      }
+      return baseline(path);
+    };
+    const plan = planUpdate({ text: marketplace, actionText, api });
+    assert.match(plan.blocked, /unknown|full commit SHA/);
+    assert.equal(plan.text, undefined);
+    assert.equal(plan.actionText, undefined);
+  }
 });
 
 test("planner keeps prerelease pins in their current channel when a stable release is newer", () => {
@@ -198,6 +220,7 @@ test("publication dispatches Validate and leaves auto-merge to the trusted compl
   let pushed = false;
   let staleReads = 0;
   const api = (path) => {
+    if (path === "graphql") return { status: 200, body: JSON.stringify(mergeTimeline()) };
     if (path === endpoint) {
       const currentHead = pushed && staleReads-- <= 0 ? localHead : remoteSha;
       return { status: 200, body: JSON.stringify([{ ...pr, head: { ...pr.head, sha: currentHead } }]) };
@@ -284,7 +307,9 @@ test("publisher disables auto-merge before pushing a replacement PR head", (t) =
   const endpoint = `repos/o/r/pulls?state=open&head=o:${encodeURIComponent(BRANCH)}`;
   const pr = { number: 7, user: { login: bot, type: "Bot" }, head: { sha: remoteSha, repo: { full_name: "o/r" } }, base: { ref: "main", repo: { default_branch: "main" } } };
   let pushed = false;
-  const api = (path) => path === endpoint
+  const api = (path) => path === "graphql"
+    ? { status: 200, body: JSON.stringify(mergeTimeline()) }
+    : path === endpoint
     ? { status: 200, body: JSON.stringify([{ ...pr, head: { ...pr.head, sha: pushed ? localHead : remoteSha } }]) }
     : path === "repos/o/r/pulls/7"
       ? { status: 200, body: JSON.stringify({ state: "open", head: { sha: remoteSha }, auto_merge: { enabled_at: "now" } }) }
@@ -336,6 +361,20 @@ test("publisher reuses a completed exact-head Validate run for auto-merge and ma
     } });
     assert.equal(calls.some((call) => call[1] === "workflow" && call[2] === "run"), false);
   }
+});
+
+test("publisher preserves a native maintainer hold before committing or dispatching", (t) => {
+  const savedToken = process.env.GH_TOKEN;
+  process.env.GH_TOKEN = "synthetic-token";
+  t.after(() => { if (savedToken === undefined) delete process.env.GH_TOKEN; else process.env.GH_TOKEN = savedToken; });
+  const pr = { number: 7, user: { login: bot, type: "Bot" }, head: { sha: sha("4"), repo: { full_name: "o/r" } }, base: { ref: "main", repo: { default_branch: "main" } } };
+  const api = fakeApi({
+    [`repos/o/r/pulls?state=open&head=o:${encodeURIComponent(BRANCH)}`]: [pr],
+    graphql: mergeTimeline([{ __typename: "AutoMergeDisabledEvent", disabler: { login: "maintainer" } }]),
+  });
+  assert.match(publish(api, "o/r", {
+    title: "update", bodyFile: "body", execute: () => assert.fail("a held PR must not be changed"),
+  }), /held by a maintainer/);
 });
 
 test("publisher retries Validate when completion did not bridge status and enable auto-merge", (t) => {
@@ -499,7 +538,7 @@ test("plan reconciles existing plugin PRs unless workflow_dispatch is a dry run"
   mkdirSync(".github");
   writeFileSync(ACTION_PIN, actionText);
   const releasesEndpoint = "repos/github/evals/releases?per_page=100&page=1";
-  const runScenario = ({ blocked = false, dryRun = false, headChange } = {}) => {
+  const runScenario = ({ blocked = false, dryRun = false, headChange, releaseResponse, held = false } = {}) => {
     writeFileSync("marketplace.json", marketplace);
     writeFileSync(process.env.GITHUB_OUTPUT, "");
     writeFileSync(process.env.GITHUB_STEP_SUMMARY, "");
@@ -509,15 +548,18 @@ test("plan reconciles existing plugin PRs unless workflow_dispatch is a dry run"
     let prReads = 0;
     const api = (endpoint) => {
       requests.push(endpoint);
+      if (endpoint === "graphql") return { status: 200, body: JSON.stringify(mergeTimeline(held
+        ? [{ __typename: "AutoMergeDisabledEvent", disabler: { login: "maintainer" } }] : [])) };
       if (endpoint === actionReleases) return { status: 200, body: JSON.stringify([release("v0.2.1")]) };
       if (endpoint === releasesEndpoint) {
-        return blocked ? { status: 503, body: "{}" } : { status: 200, body: JSON.stringify([release("copilot-evals-v0.24.60")]) };
+        return releaseResponse ?? (blocked ? { status: 503, body: "{}" } : { status: 200, body: JSON.stringify([release("copilot-evals-v0.24.60")]) });
       }
       if (endpoint === prListEndpoint) return { status: 200, body: JSON.stringify([pr]) };
       if (endpoint === "repos/o/r/pulls/7") {
         prReads += 1;
         const changed = headChange === "before-disable" || (headChange === "before-close" && prReads > 1);
-        const value = changed ? { ...currentPr, head: { ...currentPr.head, sha: sha("a") } } : currentPr;
+        const value = changed ? { ...currentPr, head: { ...currentPr.head, sha: sha("a") } }
+          : held ? { ...currentPr, auto_merge: null } : currentPr;
         return { status: 200, body: JSON.stringify(value) };
       }
       return { status: 404, body: "{}" };
@@ -540,6 +582,18 @@ test("plan reconciles existing plugin PRs unless workflow_dispatch is a dry run"
   assert.ok(blocked.requests.includes(prListEndpoint));
   assert.ok(blocked.calls.some((call) => call[1] === "pr" && call[2] === "merge" && call.at(-1) === "--disable-auto"));
   assert.equal(blocked.calls.some((call) => call[1] === "pr" && call[2] === "close"), false);
+
+  for (const body of ["not json", "[null]", "{}"]) {
+    const unreadable = runScenario({ blocked: true, releaseResponse: { status: 200, body } });
+    assert.match(unreadable.output, /blocked=true/);
+    assert.ok(unreadable.calls.some((call) => call.at(-1) === "--disable-auto"));
+    assert.equal(unreadable.calls.some((call) => call[2] === "close"), false);
+    assert.equal(readFileSync("marketplace.json", "utf8"), marketplace);
+    assert.equal(readFileSync(ACTION_PIN, "utf8"), actionText);
+  }
+
+  const held = runScenario({ held: true });
+  assert.deepEqual(held.calls, [], "an empty plan must preserve a maintainer-held PR");
 
   const changedBeforeDisable = runScenario({ headChange: "before-disable" });
   assert.deepEqual(changedBeforeDisable.calls, []);

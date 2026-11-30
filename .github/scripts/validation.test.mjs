@@ -330,6 +330,19 @@ test("gh transport supports Copilot review POSTs and retains conflict status", (
   assert.throws(() => githubApi("repos/owner/repo", spawnSync, "DELETE"), /Unsupported GitHub API method DELETE/);
 });
 
+test("gh transport sends a GraphQL query as one POST field, not a GET URL", () => {
+  const query = 'query { repository(owner: "owner", name: "repo") { name } }';
+  const run = (_command, args) => {
+    assert.equal(args[0], "api");
+    assert.equal(args[1], "graphql");
+    assert.equal(args[args.indexOf("-X") + 1], "POST");
+    assert.equal(args[args.indexOf("-f") + 1], `query=${query}`);
+    return { status: 0, stdout: 'HTTP/2.0 200 OK\r\nContent-Type: application/json\r\n\r\n{"data":{}}', stderr: "" };
+  };
+  assert.deepEqual(githubApi("graphql", run, "POST", query), { status: 200, body: '{"data":{}}' });
+  assert.throws(() => githubApi("graphql", run, "GET", query), /requires a POST/);
+});
+
 test("schema script keeps pinned AJV and draft2020, and cleans its directory on success and failures", (t) => {
   const directory = fixture(t);
   mkdirSync(resolve(directory, ".github/scripts"), { recursive: true });

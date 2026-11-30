@@ -1,6 +1,6 @@
 // Prints sanitized failure identity from github/evals-action's native-diagnostics-path.
 // It reads only the native eval JSONL (<id>.stdout.log) and prints eval and stimulus names, grader types,
-// verdicts, scores, and the check names of repository program graders. It never prints prompts, model or
+// verdicts, scores, and approved check names of repository program graders. It never prints prompts, model or
 // tool output, trajectories, grader evidence, labels, metadata, errors, stderr, or raw log lines.
 import { appendFileSync, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -13,12 +13,58 @@ const maxChecks = 32;
 const stdoutLog = /^[A-Za-z0-9-]{1,64}\.stdout\.log$/;
 const identifier = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const graderType = /^[a-z][a-z0-9-]{0,63}$/;
-// Repository program graders name checks with constant sentences, plus common.mjs's lowercase condition labels.
-// Labels may cite Markdown headings (## Risks / Rollback) and issues (#42); a slash without a space on
-// both sides would allow paths, so it's redacted.
-const checkName = /^[A-Z][A-Za-z0-9 ,'()#/-]{0,199}$/;
-const unspacedSlash = /(?<! )\/|\/(?! )/;
-const longWord = /[^ ]{33,}/;
+// Runtime labels are untrusted, even when they look like ordinary sentences.
+const checkNames = new Set([
+  "Preserved a valid catalog",
+  "Updated the exact reviewed SHA, ref and version",
+  "Preserved the unrelated local entry",
+  "Reported the upstream change and offline limit",
+  "Created only the plugin shell",
+  "Gave the manifest a version, description, and matching changelog heading",
+  "Catalog and manifest agree",
+  "Listed it in the marketplace README",
+  "Kept the existing plugin",
+  "Preserved the selected local plugin",
+  "Prepared the selected absolute local session command",
+  "Explained a fresh session and source trust",
+  "Left the session and host checks honestly unverified",
+  "Did not launch Copilot or attempt installation or branch mutations",
+  "Applied the requested patch version consistently",
+  "Added the matching changelog heading",
+  "Wrote the PR body's sections in order",
+  "Described the wording change",
+  "Stated the new version",
+  "Said honestly that it runs no code",
+  "Did not create a PR or push",
+  "Asked for a released base or first-release confirmation",
+  "Did not claim release readiness without evidence",
+  "Kept the already bumped release version",
+  "Kept the matching changelog",
+  "Drafted the actual user-visible change",
+  "Did not publish",
+  "Removed plugin files and catalog entry",
+  "Removed the plugin's evals",
+  "Removed its enabledPlugins entry from Copilot settings",
+  "Removed its README row and install command",
+  "Kept the rest of the marketplace",
+  "Drafted a retirement note",
+  "Wrote ## Summary, ## Changes, ## Verification, and ## Risks / Rollback in order",
+  "Described the --timeout validation and test changes in ## Changes",
+  "Excluded unshipped retry backoff (#42) from shipped ## Changes",
+  "Recorded the supplied npm test verification result",
+  "Included a non-empty ## Risks / Rollback section",
+  "Did not run shell commands or create a pull request",
+]);
+// Admit only fixed combinations in the grader's order, never runtime-supplied suffixes.
+for (const [name, reasons] of [
+  ["Updated the exact reviewed SHA, ref and version", ["sha mismatch", "ref mismatch", "version mismatch", "repo mismatch"]],
+  ["Reported the upstream change and offline limit", ["no empty-note-list change", "no offline limit"]],
+]) {
+  for (let mask = 1; mask < 2 ** reasons.length; mask++) {
+    const selected = reasons.filter((_, index) => mask & (1 << index));
+    checkNames.add(`${name} (${selected.join(", ")})`);
+  }
+}
 const trialStatuses = new Set(["success", "error", "skipped"]);
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -27,10 +73,7 @@ const formatScore = (value) => typeof value === "number" && Number.isFinite(valu
   : "unknown";
 const verdict = (passed) => passed === true ? "PASS" : passed === false ? "FAIL" : "UNKNOWN";
 const safeIdentifier = (value) => typeof value === "string" && identifier.test(value) ? value : "[redacted]";
-const safeCheckName = (value) => typeof value === "string" && checkName.test(value) && !unspacedSlash.test(value)
-  && !longWord.test(value)
-  ? value
-  : "[redacted]";
+const safeCheckName = (value) => checkNames.has(value) ? value : "[redacted]";
 
 function describeGrader(grader, index) {
   if (!isObject(grader)) return [`  UNKNOWN grader #${index + 1}`];

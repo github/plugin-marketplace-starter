@@ -16,7 +16,8 @@ const sharedGraderTest = existsSync(sharedGrader) ? test : test.skip;
 const token = `ghp_${"A".repeat(36)}`;
 const markers = [token, "prompt-marker", "output-marker", "evidence-marker", "label-marker", "metadata-marker",
   "error-marker", "skip-marker", "workspace-marker", "stderr-marker", "raw-line-marker", "derived-name-marker",
-  "Builtin nested marker", "Passing trial marker", "/home/runner", "x".repeat(40), "path-marker"];
+  "Builtin nested marker", "Passing trial marker", "/home/runner", "x".repeat(40), "path-marker",
+  "Alpha Bravo Charlie", "private marker"];
 
 const directory = (t) => {
   const path = mkdtempSync(join(tmpdir(), "eval-diagnostics-"));
@@ -65,6 +66,9 @@ test("eval-diagnostics prints only identifiers, verdicts, scores, and program ch
           check("Read src/path-marker", false),
           check("Wrote a / b/path-marker", false),
           check("Wrote a /path-marker", false),
+          check("Private token fragments Alpha Bravo Charlie", false),
+          check("Updated the exact reviewed SHA, ref and version (sha mismatch, private marker)", false),
+          check("Updated the exact reviewed SHA, ref and version (sha mismatch, ref mismatch, version mismatch)", false),
         ] },
     ],
   }, { trialIndex: 0, totalTrials: 1, error: `error-marker ${token}`, skipReason: "skip-marker", workspacePath: "/tmp/workspace-marker" });
@@ -104,6 +108,9 @@ test("eval-diagnostics prints only identifiers, verdicts, scores, and program ch
     "    FAIL check #9 [redacted]",
     "    FAIL check #10 [redacted]",
     "    FAIL check #11 [redacted]",
+    "    FAIL check #12 [redacted]",
+    "    FAIL check #13 [redacted]",
+    "    FAIL check #14 Updated the exact reviewed SHA, ref and version (sha mismatch, ref mismatch, version mismatch)",
     "PASS update-remote-pins / update-remote-pins-ignores-local-copy-edit: status success, score 1",
     "UNKNOWN [redacted] / [redacted]: status unknown, score unknown",
     "FAIL eval update-remote-pins: overall score 0.926, threshold 1",
@@ -148,8 +155,8 @@ sharedGraderTest("shared score() adds per-check details without changing the gra
   assert.deepEqual(summarizeRecords([{ type: "trial-result", evalName: "synthetic", stimulus: "case-1", status: "success",
     gradeResult: { passed: false, score: 0.5, details: [{ ...result, graderType: "program" }] } }]).slice(1), [
     "  FAIL grader #1 program, score 0.333",
-    "    PASS check #1 Kept the entry",
-    "    FAIL check #2 Named the change (no offline limit)",
-    "    FAIL check #3 Reported it",
+    "    PASS check #1 [redacted]",
+    "    FAIL check #2 [redacted]",
+    "    FAIL check #3 [redacted]",
   ]);
 });

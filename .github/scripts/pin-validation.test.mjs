@@ -61,6 +61,7 @@ function fixture({ kind = "action", change = {}, failStatus = false } = {}) {
     html_url: "https://github.com/github/plugin-marketplace-starter/actions/runs/99",
   };
   const routes = {
+    graphql: { data: { repository: { pullRequest: { timelineItems: { nodes: [] } } } } },
     [`repos/${repo}/actions/workflows/validate.yml`]: { id: 77, path: workflowPath },
     [`repos/${repo}/actions/runs/99`]: workflowRun,
     [`repos/${repo}/actions/runs/99/jobs?per_page=100&page=1`]: { jobs: [{ name: "lint", conclusion: "success" }] },
@@ -134,6 +135,36 @@ test("bridges one lint status and enables exact-head auto-merge after verifying 
     assert.equal(f.calls.length, 2);
     assert.ok(f.calls[0].includes(`repos/${repo}/statuses/${headSha}`));
     assert.deepEqual(f.calls[1], ["gh", "pr", "merge", "42", "-R", repo, "--auto", "--squash", "--match-head-commit", headSha]);
+  }
+});
+
+test("completion retains manual auto-merge holds and recognizes later native resumption", () => {
+  for (const [event, held] of [
+    [{ __typename: "AutoMergeDisabledEvent", disabler: { login: "maintainer" } }, true],
+    [{ __typename: "AutoMergeDisabledEvent", disabler: { login: "github-actions[bot]" } }, false],
+    [{ __typename: "AutoMergeDisabledEvent", disabler: null }, false],
+    [{ __typename: "AutoMergeEnabledEvent" }, false],
+  ]) {
+    const f = fixture({ change: { autoMerge: null } });
+    f.routes.graphql.data.repository.pullRequest.timelineItems.nodes = [event];
+    const result = completePinValidation({ repo, runId: 99, ...f });
+    assert.equal(f.calls.length, held ? 1 : 2);
+    assert.ok(f.calls[0].includes(`repos/${repo}/statuses/${headSha}`), "held PRs retain valid lint evidence for manual merging");
+    if (held) assert.match(result, /held by a maintainer/);
+    else assert.ok(f.calls[1].includes("--auto"));
+  }
+});
+
+test("unreadable native hold history prevents completion effects", () => {
+  for (const response of [
+    { errors: [{ message: "unavailable" }] },
+    { data: { repository: null } },
+    { data: { repository: { pullRequest: { timelineItems: { nodes: [{}] } } } } },
+  ]) {
+    const f = fixture();
+    f.routes.graphql = response;
+    assert.throws(() => completePinValidation({ repo, runId: 99, ...f }), /auto-merge history/);
+    assert.deepEqual(f.calls, []);
   }
 });
 

@@ -97,6 +97,15 @@ auto-merge request when either dependency is blocked or the proposal is obsolete
 Ordinary fork PRs skip the bot-only job, even when their branch has the automation
 branch's name; their normal lint checks still run.
 
+Manually disabling auto-merge holds that bot PR. The updater and completion
+gate read GitHub's latest native auto-merge event instead of treating the hold as
+a failed completion: they do not replace, close, redispatch or automatically merge
+the held PR. A completed validation may still publish its exact-head `lint`
+status, so a maintainer can merge manually or resume by enabling auto-merge in
+GitHub. Unreadable hold history prevents new auto-merge authorization. Malformed upstream
+release responses block the plan and withdraw existing auto-merge, just like
+HTTP and transport failures.
+
 Release selection rejects leading-zero version components, matching pin
 validation. The Action pin contains only `vX.Y.Z` and a full commit SHA. A published
 `vX.Y.Z` release marked as a prerelease can pass validation, but requires a
@@ -383,8 +392,12 @@ non-canceling lock. Manual dispatches do not cancel in-progress runs.
 When a Baseline or Candidate run fails, a following step runs
 [`eval-diagnostics.mjs`](../.github/scripts/eval-diagnostics.mjs) on the
 action's `native-diagnostics-path`. It prints only eval and stimulus names,
-grader types, verdicts, scores, and the check names reported by repository
-program graders to the job log and step summary. It doesn't print prompts,
+grader types, verdicts, scores, and approved repository program-check names
+to the job log and step summary. Check names and their fixed diagnostic-reason
+combinations must exactly match the formatter's reviewed allowlist; unknown or
+custom names become `[redacted]` while their ordinal and verdict remain visible.
+This output filter is not an isolation boundary for trusted same-repository
+workflow code. It doesn't print prompts,
 model or tool output, grader evidence, or native logs, and `upload-transcripts`
 stays off. The shared [`score()`](../evals/_shared/graders/common.mjs) helper
 reports each check as a nested grader detail for this purpose; Vally scores

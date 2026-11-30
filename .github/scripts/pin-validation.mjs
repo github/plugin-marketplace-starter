@@ -3,7 +3,7 @@ import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { githubApi } from "./check-remote-pins.mjs";
-import { ACTION_PIN, BRANCH, parseActionPin, planUpdate, MANUAL_STATUS } from "./update-pins.mjs";
+import { ACTION_PIN, BRANCH, hasMaintainerHold, parseActionPin, planUpdate, MANUAL_STATUS } from "./update-pins.mjs";
 
 const canonical = "github/plugin-marketplace-starter";
 const bot = "github-actions[bot]";
@@ -188,6 +188,7 @@ export function completePinValidation({ api = githubApi, repo, runId, execute = 
   if (!Array.isArray(jobs) || !jobs.some((job) => job.name === "lint" && job.conclusion === "success") || jobs.some((job) => job.conclusion !== "success")) throw new Error("Validate did not finish with every job, including lint, successful.");
   const { pr: current, autoMergeEligible } = verifyPinPr(api, repo, pr, runData.head_branch, runData.head_sha, defaultBranch);
   const number = current.number;
+  const held = autoMergeEligible && hasMaintainerHold(api, repo, number);
   if (!autoMergeEligible && current.auto_merge?.enabled_by?.login === bot) {
     execute("gh", ["pr", "merge", String(number), "-R", repo, "--disable-auto"]);
   }
@@ -197,6 +198,7 @@ export function completePinValidation({ api = githubApi, repo, runId, execute = 
     "-f", `description=${autoMergeEligible ? "Validate passed for the exact pin PR head." : MANUAL_STATUS}`,
   ]);
   if (!autoMergeEligible) return `Validated pin PR #${number} at ${runData.head_sha}; Action prerelease is not eligible for auto-merge.`;
+  if (held) return `Validated pin PR #${number} at ${runData.head_sha}; auto-merge is held by a maintainer.`;
   execute("gh", ["pr", "merge", String(number), "-R", repo, "--auto", "--squash", "--match-head-commit", runData.head_sha]);
   return `Enabled auto-merge for verified pin PR #${number} at ${runData.head_sha}.`;
 }

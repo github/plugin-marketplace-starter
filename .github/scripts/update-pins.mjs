@@ -12,10 +12,42 @@ const bot = "github-actions[bot]";
 const safeReleaseTag = (tag) => typeof tag === "string" && /^[A-Za-z0-9._-]+$/.test(tag);
 class PinBlocked extends Error {}
 
-function getJson(api, endpoint) {
-  const response = api(endpoint);
+function parseApiJson(body, endpoint) {
+  try {
+    return JSON.parse(body);
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    throw new PinBlocked(`${endpoint}: GitHub API returned invalid JSON.`);
+  }
+}
+
+function getJson(api, endpoint, query) {
+  const response = query === undefined ? api(endpoint) : api(endpoint, undefined, "POST", query);
   if (response.status !== 200) throw new PinBlocked(`${endpoint}: GitHub API returned HTTP ${response.status}.`);
-  return JSON.parse(response.body);
+  return parseApiJson(response.body, endpoint);
+}
+
+export function hasMaintainerHold(api, repo, number) {
+  if (!Number.isSafeInteger(number) || number < 1) throw new Error("Invalid PR number for auto-merge history.");
+  const [owner, name] = repo.split("/");
+  const result = getJson(api, "graphql", `query {
+    repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) {
+      pullRequest(number: ${number}) {
+        timelineItems(last: 1, itemTypes: [AUTO_MERGE_DISABLED_EVENT, AUTO_MERGE_ENABLED_EVENT]) {
+          nodes { __typename ... on AutoMergeDisabledEvent { disabler { login } } }
+        }
+      }
+    }
+  }`);
+  const events = result?.data?.repository?.pullRequest?.timelineItems?.nodes;
+  if (result?.errors || !Array.isArray(events) || events.length > 1) throw new Error("Could not verify auto-merge history.");
+  if (!events.length || events[0]?.__typename === "AutoMergeEnabledEvent") return false;
+  const event = events[0];
+  if (event?.__typename !== "AutoMergeDisabledEvent" ||
+      (event.disabler !== null && (typeof event.disabler?.login !== "string" || !event.disabler.login))) {
+    throw new Error("Could not verify auto-merge history.");
+  }
+  return event.disabler !== null && event.disabler.login !== bot;
 }
 
 const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -51,6 +83,10 @@ function releaseUpdate(api, repo, tag, sha, prefix) {
   for (let page = 1; ; page++) {
     const batch = getJson(read, `repos/${repo}/releases?per_page=100&page=${page}`);
     if (!Array.isArray(batch)) throw new PinBlocked(`${repo}: releases response is not an array.`);
+    if (batch.some((release) => !release || typeof release.tag_name !== "string" ||
+        typeof release.draft !== "boolean" || typeof release.prerelease !== "boolean")) {
+      throw new PinBlocked(`${repo}: releases response contains invalid metadata.`);
+    }
     releases.push(...batch);
     if (batch.length < 100) break;
   }
@@ -60,15 +96,18 @@ function releaseUpdate(api, repo, tag, sha, prefix) {
     const response = read(endpoint);
     if (response.status === 404) throw new PinBlocked(`${repo}: no release for ${tag}, so its channel is unknown.`);
     if (response.status !== 200) throw new PinBlocked(`${endpoint}: GitHub API returned HTTP ${response.status}.`);
-    current = JSON.parse(response.body);
+    current = parseApiJson(response.body, endpoint);
   }
-  if (current.tag_name !== tag || current.draft !== false || typeof current.prerelease !== "boolean") throw new PinBlocked(`${repo}: release channel for ${tag} is unknown.`);
+  if (current?.tag_name !== tag || current.draft !== false || typeof current.prerelease !== "boolean") throw new PinBlocked(`${repo}: release channel for ${tag} is unknown.`);
   const next = newestRelease(releases, prefix, current.prerelease);
   if (!next || compareSemver(semver(next.tag_name, prefix), semver(tag, prefix)) <= 0) return;
-  const nextSha = getJson(read, `repos/${repo}/commits/${encodeURIComponent(next.tag_name)}`).sha;
+  const nextSha = getJson(read, `repos/${repo}/commits/${encodeURIComponent(next.tag_name)}`)?.sha;
   if (!/^[0-9a-f]{40}$/.test(nextSha ?? "")) throw new PinBlocked(`${repo}: ${next.tag_name} did not resolve to a full commit SHA.`);
   const comparison = getJson(read, `repos/${repo}/compare/${sha}...${nextSha}`);
-  if (comparison.status !== "ahead") throw new PinBlocked(`${repo}: ${next.tag_name} is ${comparison.status} relative to the pinned commit.`);
+  if (comparison?.status !== "ahead") {
+    const status = ["behind", "diverged", "identical"].includes(comparison?.status) ? comparison.status : "unknown";
+    throw new PinBlocked(`${repo}: ${next.tag_name} is ${status} relative to the pinned commit.`);
+  }
   return { repo, from: { tag, sha }, to: { tag: next.tag_name, sha: nextSha } };
 }
 
@@ -133,6 +172,7 @@ function reconcileOpenPr(api, repo, execute, { blocked, dryRun }) {
   if (current.state !== "open" || current.head?.sha !== pr.head?.sha) throw new Error(`Open PR #${pr.number} changed during pin-plan reconciliation.`);
   if (current.auto_merge) execute("gh", ["pr", "merge", String(pr.number), "-R", repo, "--disable-auto"]);
   if (blocked) return `Pin PR #${pr.number} will not auto-merge because the release plan is blocked.`;
+  if (hasMaintainerHold(api, repo, pr.number)) return `Pin PR #${pr.number} is held by a maintainer; leaving it open.`;
   const beforeClose = getJson(api, endpoint);
   if (beforeClose.state !== "open" || beforeClose.head?.sha !== pr.head?.sha) throw new Error(`Open PR #${pr.number} changed before stale pin-plan cleanup.`);
   execute("gh", ["pr", "close", String(pr.number), "-R", repo, "--comment", "Closing obsolete pin PR because the current release plan has no update."]);
@@ -183,6 +223,7 @@ function completionHasTakenEffect(api, repo, pr, head, validation) {
 export function publish(api, repo, { title, bodyFile, execute = run, wait = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms) }) {
   if (!title || !bodyFile || !process.env.GH_TOKEN) throw new Error("Publication requires a title, body file, and GH_TOKEN.");
   const pr = openPr(api, repo);
+  if (pr && hasMaintainerHold(api, repo, pr.number)) return `Pin PR #${pr.number} is held by a maintainer; no update or validation was dispatched.`;
   const base = pr?.base.ref ?? getJson(api, `repos/${repo}`).default_branch;
   const main = execute("git", ["rev-parse", "HEAD"]);
   const remote = remoteBranch(api, repo, main);
