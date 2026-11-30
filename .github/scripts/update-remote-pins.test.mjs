@@ -11,7 +11,7 @@ const evalDirectory = resolve(root, "evals/marketplace-maintainer/skills/update-
 const pinsTest = existsSync(evalDirectory) ? test : test.skip;
 const label = "Reported the upstream change and offline limit";
 
-async function fixture(t) {
+async function fixture(t, editCatalog) {
   const spec = parse(readFileSync(resolve(evalDirectory, "eval.yaml"), "utf8"));
   const stimulus = spec.stimuli.find((item) => item.name === "update-remote-pins-uses-reviewed-release");
   const directory = resolve(root, ".github/scripts", `.remote-pins-test-${randomUUID()}`);
@@ -32,11 +32,29 @@ async function fixture(t) {
   const entry = catalog.plugins.find((item) => item.name === "outside-notes");
   Object.assign(entry, { version: "1.1.0" });
   Object.assign(entry.source, { sha: "b".repeat(40), ref: "v1.1.0" });
+  editCatalog?.(catalog);
   writeFileSync(resolve(workspace, "marketplace.json"), JSON.stringify(catalog, null, 2));
   return (output) => score("marketplace-maintainer-remote", evaluate({ output, events: [] }, workspace));
 }
 
 const offline = "This used the recorded offline snapshot, not live GitHub verification.";
+
+pinsTest("update-remote-pins identifies each mismatched pin field without echoing its value", async (t) => {
+  for (const field of ["sha", "ref", "version", "repo"]) {
+    const value = `untrusted-${field}-value`;
+    const grade = await fixture(t, (catalog) => {
+      const entry = catalog.plugins.find((item) => item.name === "outside-notes");
+      if (field === "version") entry.version = value;
+      else entry.source[field] = value;
+    });
+    const result = grade(`Adds support for empty note lists. ${offline}`);
+    assert.equal(result.passed, false, field);
+    assert.equal(result.score, 2 / 3, field);
+    assert.equal(result.details[0].passed, false, field);
+    assert.equal(result.details[0].name, `Updated the exact reviewed SHA, ref and version (${field} mismatch)`);
+    assert.ok(!JSON.stringify(result).includes(value), field);
+  }
+});
 
 pinsTest("update-remote-pins accepts the fixture's upstream change in exact and paraphrased wording", async (t) => {
   const grade = await fixture(t);

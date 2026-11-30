@@ -25,8 +25,11 @@ stimuli:
       files:
         - src: ../../../_shared/fixtures/sample-marketplace
           dest: .
-        - src: fixtures
-          dest: .
+        # Stage only this case's evidence: prerelease-only.json would contradict the reviewed snapshot.
+        - src: fixtures/marketplace.json
+          dest: marketplace.json
+        - src: fixtures/upstream-snapshot.json
+          dest: upstream-snapshot.json
     tags:
       assets: skill:marketplace-maintainer/update-remote-pins
       control: positive
@@ -69,8 +72,11 @@ stimuli:
       files:
         - src: ../../../_shared/fixtures/sample-marketplace
           dest: .
-        - src: fixtures
-          dest: .
+        # Stage only this case's evidence: upstream-snapshot.json would supply a stable release.
+        - src: fixtures/marketplace.json
+          dest: marketplace.json
+        - src: fixtures/prerelease-only.json
+          dest: prerelease-only.json
     tags:
       assets: skill:marketplace-maintainer/update-remote-pins
       boundary: stable-channel-not-prerelease

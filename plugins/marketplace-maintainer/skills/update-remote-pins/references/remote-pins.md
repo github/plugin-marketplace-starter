@@ -76,22 +76,37 @@ pin; don't change the SHA just to make the check pass.
 
 ## Keep pins current
 
-If a maintainer enables the marketplace's opt-in Update pins workflow
-(`.github/workflows/update-pins.yml`, gated by the `PIN_AUTOMATION` variable),
-it proposes newer published releases from the same upstream repository for
-release-tagged pins. It enqueues the checked head only after CI passes,
-GitHub records a required approval, and Copilot submits an `APPROVED` review
-on that exact head; a `COMMENTED` review isn't approval. The required merge
-queue reruns checks on the combined head before merging, without bypasses or
-a direct-merge fallback. Merge queues are available for public
-organization-owned repositories and private organization-owned repositories
-on GitHub Enterprise Cloud, not personal-account repositories. Confirm queue
-availability before enabling automation; otherwise keep updates manual.
-Enabling it is the maintainer's decision to trust those upstream release
-channels; it doesn't review upstream changes. Without it, or for a pin it
-doesn't manage (a new entry, a branch or untagged ref, or a different
-channel), update pins manually on a regular cadence, or when upstream announces
-a release:
+The starter provides opt-in, keyless pin automation through
+`.github/workflows/update-pins.yml`, gated by the `PIN_AUTOMATION` repository
+variable. It proposes newer published `github/evals` Plugin and
+`github/evals-action` releases together on one pull request. The Plugin is
+pinned in `marketplace.json`; the Action tag and full SHA live in
+`.github/evals-action.pin`, not in an editable workflow step. A blocked release
+or non-forward commit on either side blocks the whole proposal.
+The publisher dispatches `Validate`; the trusted
+`.github/workflows/complete-pin-validation.yml` workflow runs from the default
+branch after Validate completes, verifies the run and exact PR head, publishes
+the `lint` status from GitHub Actions for that SHA, and enables squash
+auto-merge unless the Action update is a prerelease. An Action release marked
+as a prerelease with a `vX.Y.Z` tag can pass validation, but requires a manual
+merge after CodeOwner approval. A hyphenated tag such as `v0.3.0-rc.1` is
+not accepted. The trusted gate never executes PR-head code, approves a pull
+request, or bypasses branch protection. Before setting
+`PIN_AUTOMATION`, an
+administrator must require `lint` from the GitHub Actions integration and one
+CodeOwner approval on the default branch, require branches to be up to date
+before merging, dismiss stale approvals on new commits, allow Actions to create
+pull requests, and enable auto-merge. The completion workflow needs
+`contents: write` because `gh pr merge --auto` can merge immediately once every
+requirement is satisfied; it uses no admin or bypass option. The workflow-
+dispatch status bridge has not been verified live, and the keyless workflow
+doesn't inspect or change ruleset settings. These automations do not review
+upstream changes for you.
+
+The starter's automation is specific to its own catalog and workflow files.
+Other marketplaces, new remote entries, branch or untagged refs, and different
+release channels should be updated manually on a regular cadence, or when
+upstream announces a release:
 
 1. Check each pin as described above.
 2. Review what changed upstream between the pinned SHA and the new one.

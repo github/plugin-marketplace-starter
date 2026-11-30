@@ -19,6 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
+      action_sha: ${{ steps.pin.outputs.sha }}
       skill_dirs: ${{ steps.changed.outputs.skill_dirs }}
       eval_paths: ${{ steps.changed.outputs.eval_paths }}
     steps:
@@ -26,6 +27,23 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - id: pin
+        name: Read the Action pin from the PR base or dispatch revision
+        shell: bash
+        env:
+          REVISION: ${{ github.event.pull_request.base.sha || github.sha }}
+        run: |
+          if git cat-file -e "$REVISION:.github/evals-action.pin" 2>/dev/null; then
+            pin=$(git show "$REVISION:.github/evals-action.pin")
+            [[ "$pin" =~ ^v[0-9]+\.[0-9]+\.[0-9]+\ ([0-9a-f]{40})$ ]] || { echo "::error::Invalid Action pin"; exit 1; }
+            sha=${BASH_REMATCH[1]}
+          else
+            # During migration the PR base still pins the action directly.
+            sha=$(git show "$REVISION:.github/workflows/skill-eval-comparison.yml" |
+              sed -nE 's|^ *- uses: github/evals-action@([^[:space:]]+)( #.*)?$|\1|p' | sort -u)
+          fi
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Missing or inconsistent Action pin"; exit 1; }
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - id: changed
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -73,9 +91,16 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          repository: github/evals-action
+          ref: ${{ needs.select.outputs.action_sha }}
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          path: project
           fetch-depth: 0
           persist-credentials: false
       - name: Restore baseline skill sources
+        working-directory: project
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -92,17 +117,24 @@ jobs:
               git checkout "$BASE_SHA" -- "$dir"
             fi
           done <<< "$SKILL_DIRS"
-      - uses: github/evals-action@d7b40d34236f09c8078a2b4e0008ed2ac81919cb
+      - uses: ./
+        id: evals-baseline
         continue-on-error: true
         env:
           VALLY_TELEMETRY_OPTOUT: '1'
         with:
           command: run
-          working-directory: .
+          working-directory: project
           eval-paths: ${{ needs.select.outputs.eval_paths }}
           report-id: evals-baseline
           copilot-token: ${{ github.token }}
           max-retries: 0
+      # Prints only identifiers, verdicts, and scores. Native logs and transcripts stay unpublished.
+      - name: Print sanitized failure diagnostics
+        if: steps.evals-baseline.outcome == 'failure'
+        env:
+          NATIVE_DIAGNOSTICS_PATH: ${{ steps.evals-baseline.outputs.native-diagnostics-path }}
+        run: node project/.github/scripts/eval-diagnostics.mjs
 
   run:
     needs: select
@@ -118,21 +150,34 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          repository: github/evals-action
+          ref: ${{ needs.select.outputs.action_sha }}
           persist-credentials: false
-      - uses: github/evals-action@d7b40d34236f09c8078a2b4e0008ed2ac81919cb
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          path: project
+          persist-credentials: false
+      - uses: ./
+        id: evals
         env:
           VALLY_TELEMETRY_OPTOUT: '1'
         with:
           command: run
-          working-directory: .
+          working-directory: project
           eval-paths: ${{ needs.select.outputs.eval_paths }}
           report-id: evals
           copilot-token: ${{ github.token }}
           max-retries: 0
+      # Prints only identifiers, verdicts, and scores. Native logs and transcripts stay unpublished.
+      - name: Print sanitized failure diagnostics
+        if: failure() && steps.evals.outcome == 'failure'
+        env:
+          NATIVE_DIAGNOSTICS_PATH: ${{ steps.evals.outputs.native-diagnostics-path }}
+        run: node project/.github/scripts/eval-diagnostics.mjs
 
   report:
     needs: [select, run-baseline, run]
-    if: always() && needs.select.outputs.eval_paths != '' && needs.run-baseline.result != 'cancelled' && needs.run.result != 'cancelled' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    if: always() && needs.select.result == 'success' && needs.select.outputs.action_sha != '' && needs.select.outputs.eval_paths != '' && needs.run-baseline.result != 'cancelled' && needs.run.result != 'cancelled' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -144,7 +189,12 @@ jobs:
       group: evals-${{ github.workflow_ref }}
       cancel-in-progress: false
     steps:
-      - uses: github/evals-action@d7b40d34236f09c8078a2b4e0008ed2ac81919cb
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: github/evals-action
+          ref: ${{ needs.select.outputs.action_sha }}
+          persist-credentials: false
+      - uses: ./
         with:
           command: report
           report-id: evals
