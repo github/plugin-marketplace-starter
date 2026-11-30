@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -10,6 +10,9 @@ import { summarizeRecords } from "./eval-diagnostics.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const script = resolve(root, ".github/scripts/eval-diagnostics.mjs");
+const sharedGrader = resolve(root, "evals/_shared/graders/common.mjs");
+// Remote-only marketplaces delete evals/, including the shared grader helpers.
+const sharedGraderTest = existsSync(sharedGrader) ? test : test.skip;
 const token = `ghp_${"A".repeat(36)}`;
 const markers = [token, "prompt-marker", "output-marker", "evidence-marker", "label-marker", "metadata-marker",
   "error-marker", "skip-marker", "workspace-marker", "stderr-marker", "raw-line-marker", "derived-name-marker",
@@ -57,6 +60,11 @@ test("eval-diagnostics prints only identifiers, verdicts, scores, and program ch
           check(`Saw ${token}`, false),
           check("See /home/runner/work/path-marker", false),
           check(`Model wrote ${"x".repeat(40)}`, false),
+          check("Included a non-empty ## Risks / Rollback section", false),
+          check("Excluded unshipped retry backoff (#42) from shipped ## Changes", false),
+          check("Read src/path-marker", false),
+          check("Wrote a / b/path-marker", false),
+          check("Wrote a /path-marker", false),
         ] },
     ],
   }, { trialIndex: 0, totalTrials: 1, error: `error-marker ${token}`, skipReason: "skip-marker", workspacePath: "/tmp/workspace-marker" });
@@ -91,6 +99,11 @@ test("eval-diagnostics prints only identifiers, verdicts, scores, and program ch
     "    FAIL check #4 [redacted]",
     "    FAIL check #5 [redacted]",
     "    FAIL check #6 [redacted]",
+    "    FAIL check #7 Included a non-empty ## Risks / Rollback section",
+    "    FAIL check #8 Excluded unshipped retry backoff (#42) from shipped ## Changes",
+    "    FAIL check #9 [redacted]",
+    "    FAIL check #10 [redacted]",
+    "    FAIL check #11 [redacted]",
     "PASS update-remote-pins / update-remote-pins-ignores-local-copy-edit: status success, score 1",
     "UNKNOWN [redacted] / [redacted]: status unknown, score unknown",
     "FAIL eval update-remote-pins: overall score 0.926, threshold 1",
@@ -114,8 +127,8 @@ test("eval-diagnostics fails safe without changing the job outcome", (t) => {
   assert.deepEqual(run([native]), [header, "No eval trial results were found in the native diagnostics."]);
 });
 
-test("shared score() adds per-check details without changing the graded result", async () => {
-  const { check: sharedCheck, score } = await import(pathToFileURL(resolve(root, "evals/_shared/graders/common.mjs")).href);
+sharedGraderTest("shared score() adds per-check details without changing the graded result", async () => {
+  const { check: sharedCheck, score } = await import(pathToFileURL(sharedGrader).href);
   const result = score("synthetic", [
     sharedCheck("Kept the entry", true),
     sharedCheck("Named the change", false, "no offline limit"),

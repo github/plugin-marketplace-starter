@@ -78,23 +78,20 @@ pin; don't change the SHA just to make the check pass.
 
 The starter provides opt-in, keyless pin automation through
 `.github/workflows/update-pins.yml`, gated by the `PIN_AUTOMATION` repository
-variable. It proposes newer published `github/evals` releases on a dedicated
-pull request. The publisher dispatches `Validate`; the trusted
+variable. It proposes newer published `github/evals` Plugin and
+`github/evals-action` releases together on one pull request. The Plugin is
+pinned in `marketplace.json`; the Action tag and full SHA live in
+`.github/evals-action.pin`, not in an editable workflow step. A blocked release
+or non-forward commit on either side blocks the whole proposal.
+The publisher dispatches `Validate`; the trusted
 `.github/workflows/complete-pin-validation.yml` workflow runs from the default
 branch after Validate completes, verifies the run and exact PR head, publishes
 the `lint` status from GitHub Actions for that SHA, and enables squash
-auto-merge. Dependabot separately proposes daily grouped
-`github/evals-action` workflow-pin updates. The same completion workflow
-verifies the Dependabot author, base and head, action-only file changes, release
-tag, known release channel, strictly increasing version, forward commit
-ancestry, and successful Validate run. Published releases marked as prereleases
-with `vX.Y.Z` tags pass required validation so they can be merged after
-CodeOwner approval, but aren't
-auto-enabled; an existing auto-merge request from this workflow is withdrawn
-for a successfully validated prerelease candidate. Hyphenated prerelease tags
-such as `v0.3.0-rc.1` do not pass validation. Dependabot's prerelease-tag
-representation has not been verified live. Neither path checks out PR-head
-code, approves a pull request, or bypasses branch protection. Before setting
+auto-merge unless the Action update is a prerelease. An Action release marked
+as a prerelease with a `vX.Y.Z` tag can pass validation, but requires a manual
+merge after CodeOwner approval. A hyphenated tag such as `v0.3.0-rc.1` is
+not accepted. The trusted gate never executes PR-head code, approves a pull
+request, or bypasses branch protection. Before setting
 `PIN_AUTOMATION`, an
 administrator must require `lint` from the GitHub Actions integration and one
 CodeOwner approval on the default branch, require branches to be up to date

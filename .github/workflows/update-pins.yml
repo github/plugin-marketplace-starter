@@ -1,4 +1,4 @@
-name: Update plugin pin
+name: Update eval pins
 on:
   schedule:
     - cron: '7,37 * * * *'

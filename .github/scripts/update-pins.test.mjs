@@ -1,16 +1,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 import { parse } from "yaml";
-import { BRANCH, main, newestRelease, planPublish, planUpdate, publish } from "./update-pins.mjs";
+import { ACTION_PIN, BRANCH, MANUAL_STATUS, main, newestRelease, planPublish, planUpdate, publish } from "./update-pins.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const sha = (digit) => digit.repeat(40);
+const actionText = `v0.2.1 ${sha("a")}\n`;
+const actionReleases = "repos/github/evals-action/releases?per_page=100&page=1";
 const validationRunsEndpoint = `repos/o/r/actions/workflows/validate.yml/runs?branch=${encodeURIComponent(BRANCH)}&event=workflow_dispatch&per_page=100`;
 const marketplace = `${JSON.stringify({
   name: "demo",
@@ -23,6 +25,7 @@ const release = (tag_name, extra = {}) => ({ tag_name, draft: false, prerelease:
 const bot = "github-actions[bot]";
 
 function fakeApi(routes) {
+  routes = { [actionReleases]: [release("v0.2.1")], ...routes };
   const calls = [];
   const api = (endpoint) => {
     calls.push(endpoint);
@@ -41,7 +44,8 @@ function upstream(status = "ahead") {
 }
 
 test("planner updates only the plugin pin to a newer forward release", () => {
-  const plan = planUpdate({ text: marketplace, api: upstream() });
+  const plan = planUpdate({ text: marketplace, actionText, api: upstream() });
+  assert.equal(plan.actionText, actionText);
   const entry = JSON.parse(plan.text).plugins[1];
   assert.deepEqual([entry.source.ref, entry.source.sha, entry.version], ["copilot-evals-v0.24.68", sha("2"), "0.24.68"]);
   assert.deepEqual(JSON.parse(plan.text).plugins[0], JSON.parse(marketplace).plugins[0]);
@@ -63,7 +67,7 @@ test("planner keeps prerelease pins in their current channel when a stable relea
     [`repos/github/evals/compare/${sha("1")}...${sha("2")}`]: { status: "ahead" },
     [`repos/github/evals/compare/${sha("1")}...${sha("3")}`]: { status: "ahead" },
   });
-  const plan = planUpdate({ text: marketplace, api });
+  const plan = planUpdate({ text: marketplace, actionText, api });
   assert.equal(JSON.parse(plan.text).plugins[1].source.ref, prereleaseTag);
 });
 
@@ -73,13 +77,13 @@ test("release selection respects channel, numeric ordering, and drafts", () => {
 });
 
 test("planner blocks unknown channels, failed requests and non-forward commits", () => {
-  assert.match(planUpdate({ text: marketplace, api: fakeApi({ "repos/github/evals/releases?per_page=100&page=1": [] }) }).blocked, /channel is unknown/);
-  assert.match(planUpdate({ text: marketplace, api: () => ({ status: 403, body: "{}" }) }).blocked, /HTTP 403/);
-  assert.match(planUpdate({ text: marketplace, api: () => { throw new Error("network unavailable"); } }).blocked, /network unavailable/);
+  assert.match(planUpdate({ text: marketplace, actionText, api: fakeApi({ "repos/github/evals/releases?per_page=100&page=1": [] }) }).blocked, /channel is unknown/);
+  assert.match(planUpdate({ text: marketplace, actionText, api: () => ({ status: 403, body: "{}" }) }).blocked, /HTTP 403/);
+  assert.match(planUpdate({ text: marketplace, actionText, api: () => { throw new Error("network unavailable"); } }).blocked, /network unavailable/);
   for (const status of ["behind", "diverged"]) {
-    assert.match(planUpdate({ text: marketplace, api: upstream(status) }).blocked, new RegExp(status));
+    assert.match(planUpdate({ text: marketplace, actionText, api: upstream(status) }).blocked, new RegExp(status));
   }
-  assert.match(planUpdate({ text: marketplace, api: upstream("identical") }).blocked, /identical/);
+  assert.match(planUpdate({ text: marketplace, actionText, api: upstream("identical") }).blocked, /identical/);
 });
 
 test("planner reads every release page and does not downgrade", () => {
@@ -88,8 +92,8 @@ test("planner reads every release page and does not downgrade", () => {
     "repos/github/evals/releases?per_page=100&page=1": filler,
     "repos/github/evals/releases?per_page=100&page=2": [release("copilot-evals-v0.24.60"), release("copilot-evals-v0.24.59")],
   });
-  assert.equal(planUpdate({ text: marketplace, api }).text, marketplace);
-  assert.equal(api.calls.length, 2);
+  assert.equal(planUpdate({ text: marketplace, actionText, api }).text, marketplace);
+  assert.equal(api.calls.filter((path) => path.startsWith("repos/github/evals/")).length, 2);
 });
 
 test("planner resolves the current tag separately when it is absent from the release listing", () => {
@@ -99,11 +103,27 @@ test("planner resolves the current tag separately when it is absent from the rel
     "repos/github/evals/commits/copilot-evals-v0.24.68": { sha: sha("2") },
     [`repos/github/evals/compare/${sha("1")}...${sha("2")}`]: { status: "ahead" },
   });
-  assert.equal(JSON.parse(planUpdate({ text: marketplace, api }).text).plugins[1].source.ref, "copilot-evals-v0.24.68");
+  assert.equal(JSON.parse(planUpdate({ text: marketplace, actionText, api }).text).plugins[1].source.ref, "copilot-evals-v0.24.68");
   assert.ok(api.calls.includes("repos/github/evals/releases/tags/copilot-evals-v0.24.60"));
 });
 
-test("blocked update reports its reason without modifying the marketplace", (t) => {
+test("one plan carries both forward releases, or only the Action if the Plugin is current", () => {
+  for (const pluginCurrent of [false, true]) {
+    const plugin = pluginCurrent ? fakeApi({ "repos/github/evals/releases?per_page=100&page=1": [release("copilot-evals-v0.24.60")] }) : upstream();
+    const action = fakeApi({
+      [actionReleases]: [release("v0.2.1"), release("v0.2.2"), release("v2.0.0", { draft: true })],
+      "repos/github/evals-action/commits/v0.2.2": { sha: sha("b") },
+      [`repos/github/evals-action/compare/${sha("a")}...${sha("b")}`]: { status: "ahead" },
+    });
+    const plan = planUpdate({ text: marketplace, actionText, api: (path) => (path.startsWith("repos/github/evals/") ? plugin : action)(path) });
+    assert.equal(plan.changes.length, pluginCurrent ? 1 : 2);
+    assert.equal(plan.text === marketplace, pluginCurrent);
+    assert.equal(plan.actionText, `v0.2.2 ${sha("b")}\n`);
+    for (const change of plan.changes) assert.ok(plan.body.includes(`${change.repo}/compare/${change.from.sha}...${change.to.sha}`));
+  }
+});
+
+test("blocked update reports its reason without modifying either pin", (t) => {
   const directory = mkdtempSync(join(tmpdir(), "pin-test-"));
   const previous = process.cwd();
   const saved = { repo: process.env.GITHUB_REPOSITORY, output: process.env.GITHUB_OUTPUT, summary: process.env.GITHUB_STEP_SUMMARY };
@@ -119,13 +139,18 @@ test("blocked update reports its reason without modifying the marketplace", (t) 
   process.env.GITHUB_OUTPUT = join(directory, "output");
   process.env.GITHUB_STEP_SUMMARY = join(directory, "summary");
   writeFileSync("marketplace.json", marketplace);
+  mkdirSync(".github");
+  writeFileSync(ACTION_PIN, actionText);
   const noPrEndpoint = `repos/o/r/pulls?state=open&head=o:${encodeURIComponent(BRANCH)}`;
-  for (const [sourceApi, reason] of [[fakeApi({ "repos/github/evals/releases?per_page=100&page=1": [] }), /channel is unknown/], [() => ({ status: 403, body: "{}" }), /HTTP 403/], [upstream("diverged"), /diverged/]]) {
+  const plugin = upstream();
+  const failedAction = (endpoint) => endpoint === actionReleases ? { status: 503, body: "{}" } : plugin(endpoint);
+  for (const [sourceApi, reason] of [[fakeApi({ "repos/github/evals/releases?per_page=100&page=1": [] }), /channel is unknown/], [() => ({ status: 403, body: "{}" }), /HTTP 403/], [upstream("diverged"), /diverged/], [failedAction, /HTTP 503/]]) {
     const api = (endpoint) => endpoint === noPrEndpoint ? { status: 200, body: "[]" } : sourceApi(endpoint);
     assert.throws(() => main(["update"], api), reason);
     assert.match(readFileSync(process.env.GITHUB_OUTPUT, "utf8"), /blocked=true/);
     assert.match(readFileSync(process.env.GITHUB_OUTPUT, "utf8"), reason);
     assert.equal(readFileSync("marketplace.json", "utf8"), marketplace);
+    assert.equal(readFileSync(ACTION_PIN, "utf8"), actionText);
   }
 });
 
@@ -179,7 +204,8 @@ test("publication dispatches Validate and leaves auto-merge to the trusted compl
   assert.equal(merge, -1);
   assert.deepEqual(calls[dispatch].slice(-2), ["--ref", BRANCH]);
   assert.ok(calls.some((call) => call[1] === "api" && call[4] === "repos/o/r/pulls/7"));
-  assert.ok(calls.some((call) => call[1] === "add" && call.at(-1) === "marketplace.json"));
+  assert.deepEqual(calls.find((call) => call[1] === "add"), ["git", "add", "--", "marketplace.json", ACTION_PIN]);
+  assert.deepEqual(calls.find((call) => call.includes("commit")).slice(-3), ["--", "marketplace.json", ACTION_PIN]);
   pushed = false;
   headReads = 0;
   assert.throws(() => publish(api, "o/r", { title: "update", bodyFile: "body", execute: (command, args) => {
@@ -265,30 +291,31 @@ test("publisher disables auto-merge before pushing a replacement PR head", (t) =
   assert.equal(calls.some((call) => call[1] === "pr" && call[2] === "merge" && call.includes("--auto")), false);
 });
 
-test("publisher skips duplicate Validate dispatch for a successfully validated unchanged PR head", (t) => {
+test("publisher reuses a completed exact-head Validate run for auto-merge and manual prerelease merges", (t) => {
   const savedToken = process.env.GH_TOKEN;
   process.env.GH_TOKEN = "synthetic-token";
   t.after(() => { if (savedToken === undefined) delete process.env.GH_TOKEN; else process.env.GH_TOKEN = savedToken; });
   const mainSha = sha("3"), remoteSha = sha("4"), tree = sha("5");
   const pr = { number: 7, state: "open", user: { login: bot, type: "Bot" }, head: { sha: remoteSha, repo: { full_name: "o/r" } }, base: { ref: "main", repo: { default_branch: "main" } } };
   const validationUrl = "https://github.com/o/r/actions/runs/99";
-  const api = fakeApi({
-    [`repos/o/r/pulls?state=open&head=o:${encodeURIComponent(BRANCH)}`]: [pr],
-    "repos/o/r/pulls/7": { ...pr, auto_merge: { enabled_at: "now" } },
-    [`repos/o/r/branches/${encodeURIComponent(BRANCH)}`]: { commit: { sha: remoteSha, commit: { tree: { sha: tree } }, parents: [{ sha: mainSha }] } },
-    [`repos/o/r/compare/${mainSha}...${remoteSha}`]: { ahead_by: 1, behind_by: 0, commits: [{ author: { login: bot }, committer: { login: bot } }] },
-    [validationRunsEndpoint]: { workflow_runs: [{ event: "workflow_dispatch", head_branch: BRANCH, head_sha: remoteSha, status: "completed", conclusion: "success", html_url: validationUrl }] },
-    [`repos/o/r/commits/${remoteSha}/statuses?per_page=100`]: [{ context: "lint", state: "success", target_url: validationUrl, creator: { login: bot } }],
-  });
-  const calls = [];
-  publish(api, "o/r", { title: "update", bodyFile: "body", execute: (command, args) => {
-    calls.push([command, ...args]);
-    if (args[0] === "rev-parse") return args[1] === "HEAD" ? mainSha : tree;
-    if (args[0] === "status") return " M marketplace.json";
-    if (args[0] === "pr" && args[1] === "view") return JSON.stringify({ autoMergeRequest: null });
-    return "";
-  } });
-  assert.equal(calls.some((call) => call[1] === "workflow" && call[2] === "run"), false);
+  for (const manual of [true, false]) {
+    const api = fakeApi({
+      [`repos/o/r/pulls?state=open&head=o:${encodeURIComponent(BRANCH)}`]: [pr],
+      "repos/o/r/pulls/7": { ...pr, auto_merge: manual ? null : { enabled_at: "now" } },
+      [`repos/o/r/branches/${encodeURIComponent(BRANCH)}`]: { commit: { sha: remoteSha, commit: { tree: { sha: tree } }, parents: [{ sha: mainSha }] } },
+      [`repos/o/r/compare/${mainSha}...${remoteSha}`]: { ahead_by: 1, behind_by: 0, commits: [{ author: { login: bot }, committer: { login: bot } }] },
+      [validationRunsEndpoint]: { workflow_runs: [{ event: "workflow_dispatch", head_branch: BRANCH, head_sha: remoteSha, status: "completed", conclusion: "success", html_url: validationUrl }] },
+      [`repos/o/r/commits/${remoteSha}/statuses?per_page=100`]: [{ context: "lint", state: "success", target_url: validationUrl, creator: { login: bot }, description: manual ? MANUAL_STATUS : "Validate passed." }],
+    });
+    const calls = [];
+    publish(api, "o/r", { title: "update", bodyFile: "body", execute: (command, args) => {
+      calls.push([command, ...args]);
+      if (args[0] === "rev-parse") return args[1] === "HEAD" ? mainSha : tree;
+      if (args[0] === "status") return " M marketplace.json";
+      return "";
+    } });
+    assert.equal(calls.some((call) => call[1] === "workflow" && call[2] === "run"), false);
+  }
 });
 
 test("publisher retries Validate when completion did not bridge status and enable auto-merge", (t) => {
@@ -449,6 +476,8 @@ test("plan reconciles existing plugin PRs unless workflow_dispatch is a dry run"
     base: { ref: "main", repo: { full_name: "o/r", default_branch: "main" } },
   };
   const currentPr = { ...pr, auto_merge: { enabled_at: "now" } };
+  mkdirSync(".github");
+  writeFileSync(ACTION_PIN, actionText);
   const releasesEndpoint = "repos/github/evals/releases?per_page=100&page=1";
   const runScenario = ({ blocked = false, dryRun = false, headChange } = {}) => {
     writeFileSync("marketplace.json", marketplace);
@@ -460,6 +489,7 @@ test("plan reconciles existing plugin PRs unless workflow_dispatch is a dry run"
     let prReads = 0;
     const api = (endpoint) => {
       requests.push(endpoint);
+      if (endpoint === actionReleases) return { status: 200, body: JSON.stringify([release("v0.2.1")]) };
       if (endpoint === releasesEndpoint) {
         return blocked ? { status: 503, body: "{}" } : { status: 200, body: JSON.stringify([release("copilot-evals-v0.24.60")]) };
       }
@@ -590,11 +620,63 @@ test("workflow is canonical-only, keyless, and dry-run by default", () => {
   assert.match(text, /inputs\.dry_run/);
 });
 
-test("Dependabot is restricted and grouped for evals-action", () => {
-  const config = parse(readFileSync(resolve(root, ".github/dependabot.yml"), "utf8"));
-  assert.deepEqual(config.updates, [{ "package-ecosystem": "github-actions", directory: "/", schedule: { interval: "daily" }, allow: [{ "dependency-name": "github/evals-action" }], groups: { "evals-action": { patterns: ["github/evals-action"] } } }]);
-  const comparison = readFileSync(resolve(root, ".github/workflows/skill-eval-comparison.yml"), "utf8");
-  assert.equal([...comparison.matchAll(/uses: github\/evals-action@[0-9a-f]{40} # v\d+\.\d+\.\d+/g)].length, 3);
+test("all comparison jobs execute the same base-pinned Action; the reporting job never checks out PR code", () => {
+  const { jobs } = parse(readFileSync(resolve(root, ".github/workflows/skill-eval-comparison.yml"), "utf8"));
+  const pin = jobs.select.steps.find((step) => step.id === "pin");
+  assert.equal(pin.env.REVISION, "${{ github.event.pull_request.base.sha || github.sha }}");
+  assert.ok(pin.run.includes(`$REVISION:${ACTION_PIN}`));
+  for (const job of ["run-baseline", "run", "report"]) {
+    const [actionCheckout, ...rest] = jobs[job].steps;
+    assert.match(actionCheckout.uses, /^actions\/checkout@[0-9a-f]{40}$/);
+    assert.deepEqual(actionCheckout.with, { repository: "github/evals-action", ref: "${{ needs.select.outputs.action_sha }}", "persist-credentials": false });
+    const use = rest.find((step) => step.uses === "./");
+    if (job === "report") {
+      assert.deepEqual(rest, [use]);
+      assert.equal(use.with.command, "report");
+    } else {
+      assert.equal(rest[0].with.path, "project");
+      assert.equal(use.with["working-directory"], rest[0].with.path);
+      assert.equal(use.with.command, "run");
+    }
+  }
+});
+
+test("comparison selects only the immutable base pin, including during migration", (t) => {
+  const { jobs } = parse(readFileSync(resolve(root, ".github/workflows/skill-eval-comparison.yml"), "utf8"));
+  const script = jobs.select.steps.find((step) => step.id === "pin").run;
+  const directory = mkdtempSync(join(tmpdir(), "base-action-pin-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const git = (...args) => {
+    const result = spawnSync("git", args, { cwd: directory, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  git("init", "--quiet");
+  mkdirSync(join(directory, ".github/workflows"), { recursive: true });
+  const workflow = join(directory, ".github/workflows/skill-eval-comparison.yml");
+  const output = join(directory, "output");
+  const select = (expected) => {
+    git("add", "--", ".github");
+    const revision = git("write-tree");
+    // The working copy is the PR head, not the source of the trusted pin.
+    writeFileSync(join(directory, ACTION_PIN), `v9.9.9 ${sha("f")}\n`);
+    writeFileSync(output, "");
+    const result = spawnSync("bash", ["-eo", "pipefail", "-c", script], {
+      cwd: directory, encoding: "utf8", env: { ...process.env, REVISION: revision, GITHUB_OUTPUT: "output" },
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, expected ? 0 : 1, result.stderr);
+    assert.equal(readFileSync(output, "utf8").trim(), expected ? `sha=${expected}` : "");
+  };
+  writeFileSync(workflow, `      - uses: github/evals-action@${sha("a")}\n`);
+  select(sha("a"));
+  rmSync(join(directory, ACTION_PIN));
+  writeFileSync(workflow, `- uses: github/evals-action@${sha("a")}\n- uses: github/evals-action@main\n`);
+  select(null);
+  writeFileSync(join(directory, ACTION_PIN), `v0.2.1 ${sha("b")}\n`);
+  select(sha("b"));
+  writeFileSync(join(directory, ACTION_PIN), "v0.2.1 main\n");
+  select(null);
 });
 
 test("comparison cancels superseded PR runs without cancelling manual runs or the serialized report", () => {

@@ -64,11 +64,14 @@ authenticated `gh` CLI. Neither starts a model.
 
 ### Automatic pin updates
 
-[Update plugin pin](../.github/workflows/update-pins.yml) proposes newer
-`github/evals` plugin releases for this repository only. It preserves the
-stable/prerelease channel, requires the candidate commit to be forward of the
-current pin, and changes only `marketplace.json`. Unknown release channels,
-unreadable upstream data, and non-forward candidates block the plan.
+[Update eval pins](../.github/workflows/update-pins.yml) proposes newer
+`github/evals` Plugin and `github/evals-action` releases in **one PR**. It checks
+both pins, keeps each in its current release channel and changes only pins that
+advance: `marketplace.json` for the Plugin and
+[`.github/evals-action.pin`](../.github/evals-action.pin) for the Action.
+Unknown release channels, unreadable upstream release data and non-forward
+candidate commits block the entire plan; neither pin is published on its own
+when the other is blocked.
 
 The workflow uses only `GITHUB_TOKEN`; no App key or environment is needed.
 When `PIN_AUTOMATION` is `true`, it checks every 30 minutes. Manual dispatch
@@ -78,32 +81,23 @@ separate [Complete pin validation](../.github/workflows/complete-pin-validation.
 workflow runs trusted code from the default branch after Validate completes. It
 confirms the exact successful workflow run and PR head, publishes the required
 `lint` commit status from GitHub Actions for that SHA, and enables squash
-auto-merge. A blocked plan disables auto-merge on an existing plugin-pin PR; an
+auto-merge unless the Action update is a prerelease. A blocked plan disables auto-merge on an existing pin PR; an
 empty plan disables auto-merge and closes the obsolete PR. Manual dry runs do
 not reconcile existing PRs. GitHub still requires the checks and one human
 CodeOwner approval before merging. Validate's required `lint` check waits for a
-trusted, read-only pin-validation job that rechecks the exact plugin or
-Dependabot head, release, and forward ancestry. This prevents a previously
+trusted, read-only pin-validation job that rechecks the bot identity, exact PR
+head, allowed files, release tags, and forward ancestry. This prevents a previously
 enabled auto-merge request from merging a new head before its pin is verified.
 
-[Dependabot](../.github/dependabot.yml) separately proposes daily grouped
-updates for `github/evals-action` references in workflow files. Each PR still requires
-one human CodeOwner approval and required checks. The same trusted
-default-branch completion workflow verifies the successful Validate run,
-Dependabot author, base and exact head, action-only file changes, release tag,
-that the tag resolves to a published release with a known channel, a strictly
-increasing version, and forward commit ancestry. Published releases marked as
-prereleases with `vX.Y.Z` tags pass required validation so they can be merged
-after CodeOwner approval, but aren't
-auto-enabled; an existing auto-merge request from this workflow is withdrawn
-when a successfully validated candidate is a prerelease. Hyphenated prerelease
-tags such as `v0.3.0-rc.1` do not pass validation. Dependabot's
-prerelease-tag representation has not been verified live. The workflow never
-checks out or executes PR-head code and does not approve the PR.
-
-The embedded workflow example later on this page contains three
-`github/evals-action` pins. The workflow files are authoritative for current
-pins; Dependabot updates workflow files only, not this documentation example.
+The Action pin contains only `vX.Y.Z` and a full commit SHA. A published
+`vX.Y.Z` release marked as a prerelease can pass validation, but requires a
+manual merge after CodeOwner approval. The completion workflow withdraws its
+own previous auto-merge request in that case. No pin update rewrites workflow
+files or needs a workflow-writing token. The skill comparison checks out the
+fixed `github/evals-action` repository at the pin from the PR **base** (or the
+selected revision on manual dispatch); the report job never checks out PR
+code. Until the pin file lands on the default branch, the comparison reads
+the existing literal Action SHA from the base workflow.
 
 An administrator must allow Actions to create pull requests and enable
 auto-merge, require the `lint` status check specifically from the **GitHub
@@ -391,8 +385,9 @@ only the grader's top-level result, so the details don't change verdicts.
 > top-level **Ship / No-ship** verdict table need a `github/evals-action` release
 > that includes [github/evals-action#34](https://github.com/github/evals-action/pull/34)
 > and [github/evals-action#35](https://github.com/github/evals-action/pull/35).
-> The workflow file is authoritative for the current full commit SHA.
-> [Dependabot](#automatic-pin-updates) updates workflow files, not this example.
+> [The Action pin](../.github/evals-action.pin) is authoritative. The example
+> below uses direct Action references; the [pin updater](#automatic-pin-updates)
+> does not rewrite it.
 
 ```yaml
 name: Skill eval comparison

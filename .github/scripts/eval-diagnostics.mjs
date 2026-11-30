@@ -14,7 +14,10 @@ const stdoutLog = /^[A-Za-z0-9-]{1,64}\.stdout\.log$/;
 const identifier = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const graderType = /^[a-z][a-z0-9-]{0,63}$/;
 // Repository program graders name checks with constant sentences, plus common.mjs's lowercase condition labels.
-const checkName = /^[A-Z][A-Za-z0-9 ,'()-]{0,199}$/;
+// Labels may cite Markdown headings (## Risks / Rollback) and issues (#42); a slash without a space on
+// both sides would allow paths, so it's redacted.
+const checkName = /^[A-Z][A-Za-z0-9 ,'()#/-]{0,199}$/;
+const unspacedSlash = /(?<! )\/|\/(?! )/;
 const longWord = /[^ ]{33,}/;
 const trialStatuses = new Set(["success", "error", "skipped"]);
 
@@ -24,7 +27,8 @@ const formatScore = (value) => typeof value === "number" && Number.isFinite(valu
   : "unknown";
 const verdict = (passed) => passed === true ? "PASS" : passed === false ? "FAIL" : "UNKNOWN";
 const safeIdentifier = (value) => typeof value === "string" && identifier.test(value) ? value : "[redacted]";
-const safeCheckName = (value) => typeof value === "string" && checkName.test(value) && !longWord.test(value)
+const safeCheckName = (value) => typeof value === "string" && checkName.test(value) && !unspacedSlash.test(value)
+  && !longWord.test(value)
   ? value
   : "[redacted]";
 

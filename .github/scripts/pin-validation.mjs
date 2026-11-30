@@ -3,12 +3,10 @@ import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { githubApi } from "./check-remote-pins.mjs";
+import { ACTION_PIN, BRANCH, parseActionPin, MANUAL_STATUS } from "./update-pins.mjs";
 
 const canonical = "github/plugin-marketplace-starter";
-const pluginBranch = "automation/update-plugin-pin";
-const actionBranch = /^dependabot\/github_actions\/evals-action-[0-9a-f]{10}$/;
-const actionFiles = new Set([".github/workflows/evals.yml", ".github/workflows/skill-eval-comparison.yml"]);
-const pin = /^([+-])([ \t]*- uses: github\/evals-action@)([0-9a-f]{40}) # (v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\s*$/;
+const bot = "github-actions[bot]";
 
 function parseStableVersion(version) {
   const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(version);
@@ -37,71 +35,36 @@ function validPr(pr, repo, defaultBranch, author) {
     pr.base?.repo?.full_name === repo && pr.base?.ref === defaultBranch;
 }
 
-function verifyActionPins(api, files, changedFiles) {
-  if (!Number.isInteger(changedFiles) || changedFiles < 1 || changedFiles > actionFiles.size) throw new Error("Unexpected changed-file count.");
-  if (!Array.isArray(files) || files.length !== changedFiles) throw new Error("Incomplete changed-file list.");
-  let candidate;
-  const oldPins = [];
-  for (const file of files) {
-    if (!actionFiles.has(file.filename) || file.status !== "modified" || typeof file.patch !== "string") throw new Error("Unexpected changed file or missing patch.");
-    const blocks = [];
-    let block = [];
-    for (const line of file.patch.split("\n")) {
-      if (!line.startsWith("+") && !line.startsWith("-")) {
-        if (block.length) blocks.push(block);
-        block = [];
-        continue;
-      }
-      const match = pin.exec(line);
-      if (!match) throw new Error("PR changes more than evals-action pins.");
-      block.push(match);
-    }
-    if (block.length) blocks.push(block);
-    const removed = [], added = [];
-    for (const changes of blocks) {
-      const blockRemoved = changes.filter((entry) => entry[1] === "-");
-      const blockAdded = changes.filter((entry) => entry[1] === "+");
-      if (!blockRemoved.length || blockRemoved.length !== blockAdded.length || blockRemoved.some((entry, index) => entry[2] !== blockAdded[index][2])) {
-        throw new Error("Action pin replacements must be in-place and paired.");
-      }
-      removed.push(...blockRemoved);
-      added.push(...blockAdded);
-    }
-    if (!removed.length || file.additions !== added.length || file.deletions !== removed.length) throw new Error("Incomplete or unpaired action pin changes.");
-    oldPins.push(...removed.map((entry) => ({ sha: entry[3], tag: entry[4] })));
-    for (const entry of added) {
-      const next = `${entry[3]} ${entry[4]}`;
-      if (candidate && candidate !== next) throw new Error("Action pins do not agree.");
-      candidate = next;
-    }
-  }
-  const [sha, tag] = candidate.split(" ");
-  if (oldPins.some((old) => compareVersions(tag.slice(1), old.tag.slice(1)) <= 0)) throw new Error("Action tag must advance to a newer stable semantic version.");
-  if (getJson(api, `repos/github/evals-action/commits/${encodeURIComponent(tag)}`).sha !== sha) throw new Error("Action tag does not resolve to the proposed pin.");
-  const release = getJson(api, `repos/github/evals-action/releases/tags/${encodeURIComponent(tag)}`);
-  if (release.tag_name !== tag || release.draft !== false || typeof release.prerelease !== "boolean") {
-    throw new Error("Action pin must target a published release with a known channel.");
-  }
-  for (const old of oldPins) {
-    if (getJson(api, `repos/github/evals-action/compare/${old.sha}...${sha}`).status !== "ahead") throw new Error("Action pin is not a forward update.");
-  }
-  return release.prerelease === false;
+function content(api, endpoint) {
+  const response = api(endpoint);
+  if (response.status !== 200) throw new Error(`${endpoint}: GitHub API returned HTTP ${response.status}.`);
+  return response.body;
+}
+
+function verifyActionPin(api, repo, base, head) {
+  const at = (ref) => parseActionPin(content(api, `repos/${repo}/contents/${ACTION_PIN}?ref=${ref}`));
+  const old = at(base), next = at(head);
+  if (compareVersions(next.tag.slice(1), old.tag.slice(1)) <= 0) throw new Error("Action tag must advance.");
+  const channel = (tag) => {
+    const release = getJson(api, `repos/github/evals-action/releases/tags/${tag}`);
+    if (release.tag_name !== tag || release.draft !== false || typeof release.prerelease !== "boolean") throw new Error("Unknown Action release channel.");
+    return release.prerelease;
+  };
+  const prerelease = channel(next.tag);
+  if (channel(old.tag) !== prerelease) throw new Error("Action release changed channels.");
+  if (getJson(api, `repos/github/evals-action/commits/${next.tag}`).sha !== next.sha) throw new Error("Action release tag does not resolve to the proposed pin.");
+  if (getJson(api, `repos/github/evals-action/compare/${old.sha}...${next.sha}`).status !== "ahead") throw new Error("Action pin is not a forward update.");
+  return !prerelease;
 }
 
 function marketplaceContent(api, endpoint) {
-  const response = api(endpoint);
-  if (response.status !== 200) throw new Error(`${endpoint}: GitHub API returned HTTP ${response.status}.`);
-  if (typeof response.body !== "string") throw new Error(`${endpoint}: marketplace content isn't text.`);
-  const text = response.body;
+  const text = content(api, endpoint);
   const data = JSON.parse(text);
   if (`${JSON.stringify(data, null, 2)}\n` !== text) throw new Error("marketplace.json isn't in canonical 2-space JSON format.");
   return data;
 }
 
-function verifyPluginPin(api, repo, pr, head, files) {
-  if (pr.changed_files !== 1 || files.length !== 1 || files[0].filename !== "marketplace.json" || files[0].status !== "modified") {
-    throw new Error("Plugin pin PR must change only marketplace.json.");
-  }
+function verifyPluginPin(api, repo, pr, head) {
   const baseEndpoint = `repos/${repo}/contents/marketplace.json?ref=${pr.base.sha}`;
   const headEndpoint = `repos/${repo}/contents/marketplace.json?ref=${head}`;
   const before = marketplaceContent(api, baseEndpoint);
@@ -149,23 +112,26 @@ function getPullRequest(api, repo, branch) {
   return matches.length ? getJson(api, `repos/${repo}/pulls/${matches[0].number}`) : undefined;
 }
 
-function verifyPinPr(api, repo, pr, headBranch, headSha, kind, defaultBranch) {
-  const author = kind === "plugin" ? "github-actions[bot]" : "dependabot[bot]";
-  if (!validPr(pr, repo, defaultBranch, author)) throw new Error("Pin PR isn't open from the expected automation identity and base.");
+function verifyPinPr(api, repo, pr, headBranch, headSha, defaultBranch) {
+  if (!validPr(pr, repo, defaultBranch, bot)) throw new Error("Pin PR isn't open from the expected automation identity and base.");
   if (pr.head?.ref !== headBranch || pr.head?.sha !== headSha) throw new Error("Pin PR head doesn't match the inspected head.");
   const commit = getJson(api, `repos/${repo}/commits/${headSha}`);
-  const expectedCommitter = commit.committer?.login === author ||
-    (kind === "action" && commit.committer?.login === "web-flow" && commit.commit?.verification?.verified === true);
-  if (commit.author?.login !== author || !expectedCommitter) {
+  if (commit.author?.login !== bot || commit.committer?.login !== bot) {
     throw new Error("PR head commit was not authored and committed by the expected verified automation identity.");
   }
   const endpoint = `repos/${repo}/pulls/${pr.number}`;
   const files = getJson(api, `${endpoint}/files?per_page=100&page=1`);
   let autoMergeEligible = true;
-  if (kind === "plugin") verifyPluginPin(api, repo, pr, headSha, files);
-  else autoMergeEligible = verifyActionPins(api, files, pr.changed_files);
+  if (!Array.isArray(files) || files.length !== pr.changed_files || !files.length || files.length > 2 ||
+    new Set(files.map((file) => file.filename)).size !== files.length) throw new Error("Incomplete or unexpected pin PR file list.");
+  for (const file of files) {
+    if (file.status !== "modified") throw new Error("Pin PRs may only modify existing pins.");
+    if (file.filename === "marketplace.json") verifyPluginPin(api, repo, pr, headSha);
+    else if (file.filename === ACTION_PIN) autoMergeEligible = verifyActionPin(api, repo, pr.base.sha, headSha);
+    else throw new Error("Unexpected changed file in pin PR.");
+  }
   const current = getJson(api, endpoint);
-  if (!validPr(current, repo, defaultBranch, author) || current.head?.sha !== headSha || current.head?.ref !== headBranch) {
+  if (!validPr(current, repo, defaultBranch, bot) || current.head?.sha !== headSha || current.head?.ref !== headBranch || current.base.sha !== pr.base.sha) {
     throw new Error("PR head changed during inspection.");
   }
   return { pr: current, autoMergeEligible };
@@ -173,16 +139,8 @@ function verifyPinPr(api, repo, pr, headBranch, headSha, kind, defaultBranch) {
 
 export function verifyCurrentPinPr({ api = githubApi, repo, event, prNumber, branch, headSha }) {
   if (repo !== canonical) throw new Error("Invalid repository.");
-  let kind, pr;
-  if (!["pull_request", "workflow_dispatch"].includes(event)) return "Skipped a Validate run unrelated to pin automation.";
-  if (branch?.startsWith("dependabot/github_actions/evals-action-")) {
-    if (!actionBranch.test(branch)) throw new Error("Unexpected Dependabot action-pin branch.");
-    kind = "action";
-  } else if (branch === pluginBranch) {
-    kind = "plugin";
-  } else {
-    return "Skipped a Validate run unrelated to pin automation.";
-  }
+  let pr;
+  if (!["pull_request", "workflow_dispatch"].includes(event) || branch !== BRANCH) return "Skipped a Validate run unrelated to pin automation.";
   if (event === "pull_request") {
     if (!/^\d+$/.test(String(prNumber ?? ""))) throw new Error("Invalid pull request number.");
     pr = getJson(api, `repos/${repo}/pulls/${prNumber}`);
@@ -192,8 +150,8 @@ export function verifyCurrentPinPr({ api = githubApi, repo, event, prNumber, bra
   if (!/^[0-9a-f]{40}$/.test(headSha ?? "")) throw new Error("Invalid pin PR head SHA.");
   if (!pr) throw new Error("No open pin PR exists for the validated head.");
   const defaultBranch = getJson(api, `repos/${repo}`).default_branch;
-  verifyPinPr(api, repo, pr, branch, headSha, kind, defaultBranch);
-  return `Validated ${kind} pin PR #${pr.number} at ${headSha}.`;
+  verifyPinPr(api, repo, pr, branch, headSha, defaultBranch);
+  return `Validated pin PR #${pr.number} at ${headSha}.`;
 }
 
 export function completePinValidation({ api = githubApi, repo, runId, execute = run }) {
@@ -202,14 +160,7 @@ export function completePinValidation({ api = githubApi, repo, runId, execute = 
   if (workflow.path !== ".github/workflows/validate.yml") throw new Error("Unexpected Validate workflow path.");
   const runData = getJson(api, `repos/${repo}/actions/runs/${runId}`);
   if (runData.workflow_id !== workflow.id || runData.path !== workflow.path) throw new Error("Validate run did not come from the expected workflow.");
-  let author, kind;
-  if (runData.event === "workflow_dispatch" && runData.head_branch === pluginBranch) {
-    author = "github-actions[bot]";
-    kind = "plugin";
-  } else if (runData.event === "pull_request" && actionBranch.test(runData.head_branch ?? "")) {
-    author = "dependabot[bot]";
-    kind = "action";
-  } else {
+  if (runData.event !== "workflow_dispatch" || runData.head_branch !== BRANCH) {
     return "Skipped a Validate run unrelated to pin automation.";
   }
   if (runData.repository?.full_name !== repo || runData.head_repository?.full_name !== repo || !/^[0-9a-f]{40}$/.test(runData.head_sha ?? "")) {
@@ -218,27 +169,23 @@ export function completePinValidation({ api = githubApi, repo, runId, execute = 
   if (runData.status !== "completed" || runData.conclusion !== "success") return "Skipped an unsuccessful Validate run.";
   const defaultBranch = getJson(api, `repos/${repo}`).default_branch;
   const pr = getPullRequest(api, repo, runData.head_branch);
-  if (!pr || !validPr(pr, repo, defaultBranch, author)) return "Skipped because no matching open automation PR exists.";
+  if (!pr || !validPr(pr, repo, defaultBranch, bot)) return "Skipped because no matching open automation PR exists.";
   if (pr.head?.ref !== runData.head_branch || pr.head?.sha !== runData.head_sha) return "Skipped a stale Validate run for an older PR head.";
   const jobs = getJson(api, `repos/${repo}/actions/runs/${runId}/jobs?per_page=100&page=1`).jobs;
   if (!Array.isArray(jobs) || !jobs.some((job) => job.name === "lint" && job.conclusion === "success") || jobs.some((job) => job.conclusion !== "success")) throw new Error("Validate did not finish with every job, including lint, successful.");
-  const { pr: current, autoMergeEligible } = verifyPinPr(api, repo, pr, runData.head_branch, runData.head_sha, kind, defaultBranch);
+  const { pr: current, autoMergeEligible } = verifyPinPr(api, repo, pr, runData.head_branch, runData.head_sha, defaultBranch);
   const number = current.number;
-  if (!autoMergeEligible) {
-    if (current.auto_merge?.enabled_by?.login === "github-actions[bot]") {
-      execute("gh", ["pr", "merge", String(number), "-R", repo, "--disable-auto"]);
-    }
-    return `Validated action pin PR #${number} at ${runData.head_sha}; prerelease release is not eligible for auto-merge.`;
+  if (!autoMergeEligible && current.auto_merge?.enabled_by?.login === bot) {
+    execute("gh", ["pr", "merge", String(number), "-R", repo, "--disable-auto"]);
   }
-  if (kind === "plugin") {
-    execute("gh", [
-      "api", "--method", "POST", `repos/${repo}/statuses/${runData.head_sha}`,
-      "-f", "state=success", "-f", "context=lint", "-f", `target_url=${runData.html_url}`,
-      "-f", "description=Validate passed for the exact plugin pin PR head.",
-    ]);
-  }
+  execute("gh", [
+    "api", "--method", "POST", `repos/${repo}/statuses/${runData.head_sha}`,
+    "-f", "state=success", "-f", "context=lint", "-f", `target_url=${runData.html_url}`,
+    "-f", `description=${autoMergeEligible ? "Validate passed for the exact pin PR head." : MANUAL_STATUS}`,
+  ]);
+  if (!autoMergeEligible) return `Validated pin PR #${number} at ${runData.head_sha}; Action prerelease is not eligible for auto-merge.`;
   execute("gh", ["pr", "merge", String(number), "-R", repo, "--auto", "--squash", "--match-head-commit", runData.head_sha]);
-  return `Enabled auto-merge for verified ${kind} pin PR #${number} at ${runData.head_sha}.`;
+  return `Enabled auto-merge for verified pin PR #${number} at ${runData.head_sha}.`;
 }
 
 function run(command, args) {

@@ -5,6 +5,9 @@ import { fileURLToPath } from "node:url";
 import { githubApi } from "./check-remote-pins.mjs";
 
 export const BRANCH = "automation/update-plugin-pin";
+export const ACTION_PIN = ".github/evals-action.pin";
+export const MANUAL_STATUS = "Validate passed; Action prerelease requires a manual merge.";
+const pinFiles = ["marketplace.json", ACTION_PIN];
 const bot = "github-actions[bot]";
 const safeReleaseTag = (tag) => typeof tag === "string" && /^[A-Za-z0-9._-]+$/.test(tag);
 class PinBlocked extends Error {}
@@ -25,18 +28,17 @@ const compareSemver = (a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
 
 export function newestRelease(releases, prefix, prerelease) {
   return releases
-    .filter((release) => !release.draft && release.prerelease === prerelease && semver(release.tag_name, prefix))
+    .filter((release) => release.draft === false && release.prerelease === prerelease && semver(release.tag_name, prefix))
     .sort((a, b) => compareSemver(semver(b.tag_name, prefix), semver(a.tag_name, prefix)))[0];
 }
 
-export function planUpdate({ text, api = githubApi }) {
-  const data = JSON.parse(text);
-  if (`${JSON.stringify(data, null, 2)}\n` !== text) throw new Error("marketplace.json isn't in canonical 2-space JSON format.");
-  const entry = data.plugins?.find((plugin) => plugin.name === "eval" && plugin.source?.repo === "github/evals");
-  if (!entry || !safeReleaseTag(entry.source.ref)) return { blocked: "The github/evals plugin release pin is missing or invalid." };
-  const match = /^(.*?)(\d+\.\d+\.\d+)$/.exec(entry.source.ref);
-  if (!match || !/^[0-9a-f]{40}$/.test(entry.source.sha ?? "")) return { blocked: "The github/evals plugin pin must have a semver ref and full SHA." };
-  const { ref, sha } = entry.source;
+export function parseActionPin(text) {
+  const match = /^(v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)) ([0-9a-f]{40})\n$/.exec(text);
+  if (!match || match[0] !== text) throw new PinBlocked("Action pin must contain one release tag and full commit SHA.");
+  return { tag: match[1], sha: match[2] };
+}
+
+function releaseUpdate(api, repo, tag, sha, prefix) {
   const read = (endpoint) => {
     try {
       return api(endpoint);
@@ -45,37 +47,53 @@ export function planUpdate({ text, api = githubApi }) {
       throw new PinBlocked(`${endpoint}: ${error.message}`);
     }
   };
+  const releases = [];
+  for (let page = 1; ; page++) {
+    const batch = getJson(read, `repos/${repo}/releases?per_page=100&page=${page}`);
+    if (!Array.isArray(batch)) throw new PinBlocked(`${repo}: releases response is not an array.`);
+    releases.push(...batch);
+    if (batch.length < 100) break;
+  }
+  let current = releases.find((release) => release.tag_name === tag);
+  if (!current) {
+    const endpoint = `repos/${repo}/releases/tags/${encodeURIComponent(tag)}`;
+    const response = read(endpoint);
+    if (response.status === 404) throw new PinBlocked(`${repo}: no release for ${tag}, so its channel is unknown.`);
+    if (response.status !== 200) throw new PinBlocked(`${endpoint}: GitHub API returned HTTP ${response.status}.`);
+    current = JSON.parse(response.body);
+  }
+  if (current.tag_name !== tag || current.draft !== false || typeof current.prerelease !== "boolean") throw new PinBlocked(`${repo}: release channel for ${tag} is unknown.`);
+  const next = newestRelease(releases, prefix, current.prerelease);
+  if (!next || compareSemver(semver(next.tag_name, prefix), semver(tag, prefix)) <= 0) return;
+  const nextSha = getJson(read, `repos/${repo}/commits/${encodeURIComponent(next.tag_name)}`).sha;
+  if (!/^[0-9a-f]{40}$/.test(nextSha ?? "")) throw new PinBlocked(`${repo}: ${next.tag_name} did not resolve to a full commit SHA.`);
+  const comparison = getJson(read, `repos/${repo}/compare/${sha}...${nextSha}`);
+  if (comparison.status !== "ahead") throw new PinBlocked(`${repo}: ${next.tag_name} is ${comparison.status} relative to the pinned commit.`);
+  return { repo, from: { tag, sha }, to: { tag: next.tag_name, sha: nextSha } };
+}
+
+export function planUpdate({ text, actionText, api = githubApi }) {
+  const data = JSON.parse(text);
+  if (`${JSON.stringify(data, null, 2)}\n` !== text) throw new Error("marketplace.json isn't in canonical 2-space JSON format.");
+  const entry = data.plugins?.find((plugin) => plugin.name === "eval" && plugin.source?.repo === "github/evals");
+  const match = /^copilot-evals-v(\d+\.\d+\.\d+)$/.exec(entry?.source.ref ?? "");
+  if (!match || entry.version !== match[1] || !/^[0-9a-f]{40}$/.test(entry.source.sha ?? "")) return { blocked: "The github/evals plugin pin must have a matching semver ref, version and full SHA." };
   try {
-    const releases = [];
-    for (let page = 1; ; page++) {
-      const batch = getJson(read, `repos/github/evals/releases?per_page=100&page=${page}`);
-      if (!Array.isArray(batch)) throw new PinBlocked("github/evals: releases response is not an array.");
-      releases.push(...batch);
-      if (batch.length < 100) break;
+    const pin = parseActionPin(actionText);
+    const plugin = releaseUpdate(api, "github/evals", entry.source.ref, entry.source.sha, "copilot-evals-v");
+    const action = releaseUpdate(api, "github/evals-action", pin.tag, pin.sha, "v");
+    if (plugin) {
+      entry.source.ref = plugin.to.tag;
+      entry.source.sha = plugin.to.sha;
+      entry.version = plugin.to.tag.slice("copilot-evals-v".length);
     }
-    let current = releases.find((release) => release.tag_name === ref);
-    if (!current) {
-      const endpoint = `repos/github/evals/releases/tags/${encodeURIComponent(ref)}`;
-      const response = read(endpoint);
-      if (response.status === 404) throw new PinBlocked(`github/evals: no release for ${ref}, so its channel is unknown.`);
-      if (response.status !== 200) throw new PinBlocked(`${endpoint}: GitHub API returned HTTP ${response.status}.`);
-      current = JSON.parse(response.body);
-    }
-    if (typeof current.prerelease !== "boolean") throw new PinBlocked(`github/evals: release channel for ${ref} is unknown.`);
-    const next = newestRelease(releases, match[1], current.prerelease);
-    if (!next || compareSemver(semver(next.tag_name, match[1]), semver(ref, match[1])) <= 0) return { text, changes: [], title: "", body: "" };
-    const nextSha = getJson(read, `repos/github/evals/commits/${encodeURIComponent(next.tag_name)}`).sha;
-    if (!/^[0-9a-f]{40}$/.test(nextSha ?? "")) throw new PinBlocked(`github/evals: ${next.tag_name} did not resolve to a full commit SHA.`);
-    const comparison = getJson(read, `repos/github/evals/compare/${sha}...${nextSha}`);
-    if (comparison.status !== "ahead") throw new PinBlocked(`github/evals: ${next.tag_name} is ${comparison.status} relative to the pinned commit.`);
-    entry.source.ref = next.tag_name;
-    entry.source.sha = nextSha;
-    if (entry.version === match[2]) entry.version = next.tag_name.slice(match[1].length);
+    const changes = [plugin, action].filter(Boolean);
     return {
       text: `${JSON.stringify(data, null, 2)}\n`,
-      changes: [{ from: { tag: ref, sha }, to: { tag: next.tag_name, sha: nextSha } }],
-      title: `chore(deps): update eval plugin to ${next.tag_name}`,
-      body: `Updates the eval plugin from ${ref} to ${next.tag_name} ([changes](https://github.com/github/evals/compare/${sha}...${nextSha})).\n\nA CodeOwner review and required checks are needed before auto-merge.\n`,
+      actionText: action ? `${action.to.tag} ${action.to.sha}\n` : actionText,
+      changes,
+      title: changes.length ? `chore(deps): update ${changes.map((c) => `${c.repo} to ${c.to.tag}`).join(" and ")}` : "",
+      body: changes.map((c) => `- ${c.repo}: ${c.from.tag} to ${c.to.tag} ([changes](https://github.com/${c.repo}/compare/${c.from.sha}...${c.to.sha})).\n`).join("") + "\nCodeOwner approval and required checks are mandatory.\n",
     };
   } catch (error) {
     if (!(error instanceof PinBlocked)) throw error;
@@ -114,11 +132,11 @@ function reconcileOpenPr(api, repo, execute, { blocked, dryRun }) {
   const current = getJson(api, endpoint);
   if (current.state !== "open" || current.head?.sha !== pr.head?.sha) throw new Error(`Open PR #${pr.number} changed during pin-plan reconciliation.`);
   if (current.auto_merge) execute("gh", ["pr", "merge", String(pr.number), "-R", repo, "--disable-auto"]);
-  if (blocked) return `Disabled auto-merge for plugin pin PR #${pr.number} because the release plan is blocked.`;
+  if (blocked) return `Pin PR #${pr.number} will not auto-merge because the release plan is blocked.`;
   const beforeClose = getJson(api, endpoint);
   if (beforeClose.state !== "open" || beforeClose.head?.sha !== pr.head?.sha) throw new Error(`Open PR #${pr.number} changed before stale pin-plan cleanup.`);
-  execute("gh", ["pr", "close", String(pr.number), "-R", repo, "--comment", "Closing obsolete plugin pin PR because the current release plan has no update."]);
-  return `Closed obsolete plugin pin PR #${pr.number}.`;
+  execute("gh", ["pr", "close", String(pr.number), "-R", repo, "--comment", "Closing obsolete pin PR because the current release plan has no update."]);
+  return `Closed obsolete pin PR #${pr.number}.`;
 }
 
 function remoteBranch(api, repo, main) {
@@ -150,14 +168,15 @@ function currentValidationRun(api, repo, head) {
 function completionHasTakenEffect(api, repo, pr, head, validation) {
   const current = getJson(api, `repos/${repo}/pulls/${pr.number}`);
   if (current.state !== "open" || current.head?.sha !== head) throw new Error(`Open PR #${pr.number} changed during completion verification.`);
-  if (!current.auto_merge || typeof validation.html_url !== "string" || !validation.html_url) return false;
+  if (typeof validation.html_url !== "string" || !validation.html_url || validation.conclusion !== "success") return false;
   const statuses = getJson(api, `repos/${repo}/commits/${head}/statuses?per_page=100`);
   if (!Array.isArray(statuses)) throw new Error("Commit statuses response is not an array.");
   return statuses.some((status) =>
     status.context === "lint" &&
     status.state === "success" &&
     status.target_url === validation.html_url &&
-    status.creator?.login === bot,
+    status.creator?.login === bot &&
+    (status.description === MANUAL_STATUS ? current.auto_merge?.enabled_by?.login !== bot : Boolean(current.auto_merge)),
   );
 }
 
@@ -168,10 +187,10 @@ export function publish(api, repo, { title, bodyFile, execute = run, wait = (ms)
   const main = execute("git", ["rev-parse", "HEAD"]);
   const remote = remoteBranch(api, repo, main);
   if (pr && (!remote || pr.head?.sha !== remote.sha)) throw new Error(`Open PR #${pr.number} does not match the current ${BRANCH} head.`);
-  if (!execute("git", ["status", "--porcelain", "--", "marketplace.json"])) throw new Error("No plugin pin change to publish.");
+  if (!execute("git", ["status", "--porcelain", "--", ...pinFiles])) throw new Error("No pin change to publish.");
   if (remote) planPublish({ main, localTree: "", remote });
-  execute("git", ["add", "--", "marketplace.json"]);
-  execute("git", ["-c", `user.name=${bot}`, "-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com", "commit", "--quiet", "--only", "-m", title, "--", "marketplace.json"]);
+  execute("git", ["add", "--", ...pinFiles]);
+  execute("git", ["-c", `user.name=${bot}`, "-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com", "commit", "--quiet", "--only", "-m", title, "--", ...pinFiles]);
   const localHead = execute("git", ["rev-parse", "HEAD"]);
   const decision = planPublish({ main, localTree: execute("git", ["rev-parse", "HEAD^{tree}"]), remote });
   if (decision === "push") {
@@ -199,8 +218,8 @@ export function publish(api, repo, { title, bodyFile, execute = run, wait = (ms)
   const validationActive = existingValidation && ["queued", "in_progress", "waiting"].includes(existingValidation.status);
   const completionApplied = existingValidation?.status === "completed" && completionHasTakenEffect(api, repo, current, publishedHead, existingValidation);
   if (!validationActive && !completionApplied) execute("gh", ["workflow", "run", "validate.yml", "-R", repo, "--ref", BRANCH]);
-  if (validationActive || completionApplied) return `Plugin pin PR #${current.number} already has a current-head Validate run and is awaiting CodeOwner approval.`;
-  return `Plugin pin PR #${current.number} is awaiting Validate and CodeOwner approval.`;
+  if (validationActive || completionApplied) return `Pin PR #${current.number} already has a current-head Validate run.`;
+  return `Pin PR #${current.number} is awaiting Validate and CodeOwner approval.`;
 }
 
 function output(values) {
@@ -217,7 +236,8 @@ export function main(argv, api = githubApi, execute = run) {
   if (!repo) throw new Error("GITHUB_REPOSITORY must name this repository.");
   if (command === "update") {
     const text = readFileSync("marketplace.json", "utf8");
-    const plan = planUpdate({ text, api });
+    const actionText = readFileSync(ACTION_PIN, "utf8");
+    const plan = planUpdate({ text, actionText, api });
     const dryRun = process.env.PIN_AUTOMATION_DRY_RUN === "true";
     if (plan.blocked) {
       output({ blocked: true, reason: plan.blocked.replace(/[\r\n]+/g, " ") });
@@ -227,6 +247,7 @@ export function main(argv, api = githubApi, execute = run) {
       throw new Error(`Pin update blocked: ${plan.blocked}`);
     }
     if (plan.text !== text) writeFileSync("marketplace.json", plan.text);
+    if (plan.actionText !== actionText) writeFileSync(ACTION_PIN, plan.actionText);
     const reconciliation = plan.changes.length ? undefined : reconcileOpenPr(api, repo, execute, { blocked: false, dryRun });
     if (args["body-file"]) writeFileSync(args["body-file"], plan.body);
     output({ blocked: false, changed: plan.changes.length > 0, title: plan.title });
