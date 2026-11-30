@@ -3,7 +3,7 @@ import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { githubApi } from "./check-remote-pins.mjs";
-import { ACTION_PIN, BRANCH, parseActionPin, MANUAL_STATUS } from "./update-pins.mjs";
+import { ACTION_PIN, BRANCH, parseActionPin, planUpdate, MANUAL_STATUS } from "./update-pins.mjs";
 
 const canonical = "github/plugin-marketplace-starter";
 const bot = "github-actions[bot]";
@@ -130,6 +130,16 @@ function verifyPinPr(api, repo, pr, headBranch, headSha, defaultBranch) {
     else if (file.filename === ACTION_PIN) autoMergeEligible = verifyActionPin(api, repo, pr.base.sha, headSha);
     else throw new Error("Unexpected changed file in pin PR.");
   }
+  const plan = planUpdate({
+    text: content(api, `repos/${repo}/contents/marketplace.json?ref=${pr.base.sha}`),
+    actionText: content(api, `repos/${repo}/contents/${ACTION_PIN}?ref=${pr.base.sha}`),
+    api,
+  });
+  if (plan.blocked) throw new Error(`Combined pin plan is blocked: ${plan.blocked}`);
+  if (plan.text !== content(api, `repos/${repo}/contents/marketplace.json?ref=${headSha}`) ||
+      plan.actionText !== content(api, `repos/${repo}/contents/${ACTION_PIN}?ref=${headSha}`)) {
+    throw new Error("Pin PR no longer matches the current combined pin plan.");
+  }
   const current = getJson(api, endpoint);
   if (!validPr(current, repo, defaultBranch, bot) || current.head?.sha !== headSha || current.head?.ref !== headBranch || current.base.sha !== pr.base.sha) {
     throw new Error("PR head changed during inspection.");
@@ -144,6 +154,9 @@ export function verifyCurrentPinPr({ api = githubApi, repo, event, prNumber, bra
   if (event === "pull_request") {
     if (!/^\d+$/.test(String(prNumber ?? ""))) throw new Error("Invalid pull request number.");
     pr = getJson(api, `repos/${repo}/pulls/${prNumber}`);
+    if (typeof pr.head?.repo?.full_name === "string" && pr.head.repo.full_name !== repo) {
+      return "Skipped a fork PR unrelated to pin automation.";
+    }
   } else {
     pr = getPullRequest(api, repo, branch);
   }

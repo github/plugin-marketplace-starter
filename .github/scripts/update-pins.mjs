@@ -21,7 +21,7 @@ function getJson(api, endpoint) {
 const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const semver = (tag, prefix) => {
   if (!safeReleaseTag(tag)) return null;
-  const match = new RegExp(`^${escapeRegExp(prefix)}(\\d+)\\.(\\d+)\\.(\\d+)$`).exec(tag ?? "");
+  const match = new RegExp(`^${escapeRegExp(prefix)}(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)$`).exec(tag ?? "");
   return match && match.slice(1).map(Number);
 };
 const compareSemver = (a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
@@ -77,7 +77,7 @@ export function planUpdate({ text, actionText, api = githubApi }) {
   if (`${JSON.stringify(data, null, 2)}\n` !== text) throw new Error("marketplace.json isn't in canonical 2-space JSON format.");
   const entry = data.plugins?.find((plugin) => plugin.name === "eval" && plugin.source?.repo === "github/evals");
   const match = /^copilot-evals-v(\d+\.\d+\.\d+)$/.exec(entry?.source.ref ?? "");
-  if (!match || entry.version !== match[1] || !/^[0-9a-f]{40}$/.test(entry.source.sha ?? "")) return { blocked: "The github/evals plugin pin must have a matching semver ref, version and full SHA." };
+  if (!match || !semver(entry.source.ref, "copilot-evals-v") || entry.version !== match[1] || !/^[0-9a-f]{40}$/.test(entry.source.sha ?? "")) return { blocked: "The github/evals plugin pin must have a matching semver ref, version and full SHA." };
   try {
     const pin = parseActionPin(actionText);
     const plugin = releaseUpdate(api, "github/evals", entry.source.ref, entry.source.sha, "copilot-evals-v");

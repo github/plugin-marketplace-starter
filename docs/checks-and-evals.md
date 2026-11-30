@@ -79,17 +79,26 @@ defaults to a dry run. A non-dry run opens or updates one PR from
 `automation/update-plugin-pin` and dispatches `Validate` on that branch. The
 separate [Complete pin validation](../.github/workflows/complete-pin-validation.yml)
 workflow runs trusted code from the default branch after Validate completes. It
-confirms the exact successful workflow run and PR head, publishes the required
+allocates a runner and shares the updater's concurrency group only for successful
+same-repository pin-branch dispatches while automation is enabled. Failed,
+PR-triggered and unrelated completions cannot replace a pending eligible
+completion in that group.
+It confirms the exact successful workflow run and PR head, publishes the required
 `lint` commit status from GitHub Actions for that SHA, and enables squash
 auto-merge unless the Action update is a prerelease. A blocked plan disables auto-merge on an existing pin PR; an
 empty plan disables auto-merge and closes the obsolete PR. Manual dry runs do
 not reconcile existing PRs. GitHub still requires the checks and one human
 CodeOwner approval before merging. Validate's required `lint` check waits for a
 trusted, read-only pin-validation job that rechecks the bot identity, exact PR
-head, allowed files, release tags, and forward ancestry. This prevents a previously
-enabled auto-merge request from merging a new head before its pin is verified.
+head, allowed files, release tags, and forward ancestry. Both verification paths
+also recompute the current combined plan from the PR base and require both
+proposed pin files to match it. A late completion cannot re-enable a withdrawn
+auto-merge request when either dependency is blocked or the proposal is obsolete.
+Ordinary fork PRs skip the bot-only job, even when their branch has the automation
+branch's name; their normal lint checks still run.
 
-The Action pin contains only `vX.Y.Z` and a full commit SHA. A published
+Release selection rejects leading-zero version components, matching pin
+validation. The Action pin contains only `vX.Y.Z` and a full commit SHA. A published
 `vX.Y.Z` release marked as a prerelease can pass validation, but requires a
 manual merge after CodeOwner approval. The completion workflow withdraws its
 own previous auto-merge request in that case. No pin update rewrites workflow

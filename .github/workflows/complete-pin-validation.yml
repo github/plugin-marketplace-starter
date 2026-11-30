@@ -9,11 +9,24 @@ permissions:
   pull-requests: write
   statuses: write
 concurrency:
-  group: ${{ github.event.workflow_run.head_branch == 'automation/update-plugin-pin' && 'update-plugin-pin' || format('complete-pin-validation-{0}', github.event.workflow_run.id) }}
+  group: >-
+    ${{ github.repository == 'github/plugin-marketplace-starter' &&
+    vars.PIN_AUTOMATION == 'true' &&
+    github.event.workflow_run.event == 'workflow_dispatch' &&
+    github.event.workflow_run.conclusion == 'success' &&
+    github.event.workflow_run.head_repository.full_name == github.repository &&
+    github.event.workflow_run.head_branch == 'automation/update-plugin-pin' &&
+    'update-plugin-pin' || format('complete-pin-validation-{0}', github.event.workflow_run.id) }}
   cancel-in-progress: false
 jobs:
   validate:
-    if: github.repository == 'github/plugin-marketplace-starter' && vars.PIN_AUTOMATION == 'true'
+    if: >-
+      github.repository == 'github/plugin-marketplace-starter' &&
+      vars.PIN_AUTOMATION == 'true' &&
+      github.event.workflow_run.event == 'workflow_dispatch' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.head_branch == 'automation/update-plugin-pin'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

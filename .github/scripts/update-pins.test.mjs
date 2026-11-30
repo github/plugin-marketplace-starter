@@ -76,6 +76,26 @@ test("release selection respects channel, numeric ordering, and drafts", () => {
   assert.equal(newestRelease([release("v1.0.0"), release("v0.9.0", { prerelease: false })], "v", false).tag_name, "v0.9.0");
 });
 
+test("release selection rejects leading-zero versions for either dependency", () => {
+  for (const prefix of ["v", "copilot-evals-v"]) {
+    for (const invalid of ["01.0.0", "0.03.0", "0.2.02"]) {
+      assert.equal(newestRelease([
+        release(`${prefix}0.2.1`), release(`${prefix}${invalid}`),
+      ], prefix, true).tag_name, `${prefix}0.2.1`);
+    }
+  }
+});
+
+test("planner rejects a leading-zero current Plugin version before reading releases", () => {
+  const data = JSON.parse(marketplace);
+  data.plugins[1].version = "00.24.60";
+  data.plugins[1].source.ref = "copilot-evals-v00.24.60";
+  const api = fakeApi({});
+  const plan = planUpdate({ text: `${JSON.stringify(data, null, 2)}\n`, actionText, api });
+  assert.match(plan.blocked, /matching semver ref/);
+  assert.deepEqual(api.calls, []);
+});
+
 test("planner blocks unknown channels, failed requests and non-forward commits", () => {
   assert.match(planUpdate({ text: marketplace, actionText, api: fakeApi({ "repos/github/evals/releases?per_page=100&page=1": [] }) }).blocked, /channel is unknown/);
   assert.match(planUpdate({ text: marketplace, actionText, api: () => ({ status: 403, body: "{}" }) }).blocked, /HTTP 403/);

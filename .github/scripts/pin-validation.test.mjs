@@ -70,7 +70,7 @@ function fixture({ kind = "action", change = {}, failStatus = false } = {}) {
     [`repos/${repo}/commits/${headSha}`]: commit,
     [`repos/${repo}/pulls/42/files?per_page=100&page=1`]: files,
     [`repos/${repo}/contents/${ACTION_PIN}?ref=${baseSha}`]: `v0.2.0 ${oldPinSha}\n`,
-    [`repos/${repo}/contents/${ACTION_PIN}?ref=${headSha}`]: change.actionText ?? `v0.2.1 ${newPinSha}\n`,
+    [`repos/${repo}/contents/${ACTION_PIN}?ref=${headSha}`]: change.actionText ?? (kind === "plugin" ? `v0.2.0 ${oldPinSha}\n` : `v0.2.1 ${newPinSha}\n`),
     "repos/github/evals-action/releases/tags/v0.2.0": { tag_name: "v0.2.0", draft: false, prerelease: change.oldPrerelease ?? false },
     "repos/github/evals-action/commits/v0.2.1": { sha: newPinSha },
     [actionReleaseEndpoint]: { tag_name: "v0.2.1", draft: false, prerelease: false },
@@ -80,10 +80,20 @@ function fixture({ kind = "action", change = {}, failStatus = false } = {}) {
     [nextReleaseEndpoint]: { tag_name: "copilot-evals-v0.24.68", draft: false, prerelease: true },
     [`repos/github/evals/compare/${oldPinSha}...${newPinSha}`]: { status: "ahead" },
     [`repos/${repo}/contents/marketplace.json?ref=${baseSha}`]: marketplaceFile(beforeMarketplace),
-    [`repos/${repo}/contents/marketplace.json?ref=${headSha}`]: marketplaceFile(afterMarketplace),
+    [`repos/${repo}/contents/marketplace.json?ref=${headSha}`]: marketplaceFile(kind === "action" ? beforeMarketplace : afterMarketplace),
   };
+  routes["repos/github/evals-action/releases?per_page=100&page=1"] = [
+    routes["repos/github/evals-action/releases/tags/v0.2.0"],
+    ...(kind === "plugin" ? [] : [change.actionRelease ?? routes[actionReleaseEndpoint]]),
+  ];
+  routes["repos/github/evals/releases?per_page=100&page=1"] = [
+    change.currentRelease ?? routes[currentReleaseEndpoint],
+    ...(kind === "action" ? [] : [change.nextRelease ?? routes[nextReleaseEndpoint]]),
+  ];
   const calls = [];
+  const apiCalls = [];
   const api = (path) => {
+    apiCalls.push(path);
     let data = routes[path];
     if (path === `repos/${repo}/pulls/42` && change.staleHead) {
       data = { ...pr, head: { ...pr.head, sha: oldPinSha } };
@@ -114,7 +124,7 @@ function fixture({ kind = "action", change = {}, failStatus = false } = {}) {
     if (failStatus && args[0] === "api" && args[1] === "--method") throw new Error("status write denied");
     return "";
   };
-  return { api, calls, execute };
+  return { api, calls, execute, routes, apiCalls };
 }
 
 test("bridges one lint status and enables exact-head auto-merge after verifying the Action alone or both pins", () => {
@@ -124,6 +134,40 @@ test("bridges one lint status and enables exact-head auto-merge after verifying 
     assert.equal(f.calls.length, 2);
     assert.ok(f.calls[0].includes(`repos/${repo}/statuses/${headSha}`));
     assert.deepEqual(f.calls[1], ["gh", "pr", "merge", "42", "-R", repo, "--auto", "--squash", "--match-head-commit", headSha]);
+  }
+});
+
+test("late completion cannot re-enable a combined plan blocked by the unchanged dependency", () => {
+  for (const kind of ["action", "plugin"]) {
+    const f = fixture({ kind, change: { autoMerge: null } });
+    const upstream = kind === "action" ? "github/evals" : "github/evals-action";
+    const tags = kind === "action" ? [currentReleaseEndpoint, nextReleaseEndpoint] : [
+      "repos/github/evals-action/releases/tags/v0.2.0", actionReleaseEndpoint,
+    ];
+    f.routes[`repos/${upstream}/releases?per_page=100&page=1`] = tags.map((tag) => f.routes[tag]);
+    f.routes[`repos/${upstream}/compare/${oldPinSha}...${newPinSha}`] = { status: "diverged" };
+
+    assert.throws(() => completePinValidation({ repo, runId: 99, ...f }), /combined pin plan is blocked/i);
+    assert.throws(() => verifyCurrentPinPr({
+      repo, event: "workflow_dispatch", branch, headSha, ...f,
+    }), /combined pin plan is blocked/i);
+    assert.deepEqual(f.calls, [], "blocked plans must not publish lint or re-enable auto-merge");
+  }
+});
+
+test("completion rejects omitted and superseded members of the current combined plan", () => {
+  const omitted = fixture({ kind: "action" });
+  omitted.routes["repos/github/evals/releases?per_page=100&page=1"].push(omitted.routes[nextReleaseEndpoint]);
+  const superseded = fixture({ kind: "both" });
+  const newerSha = "e".repeat(40);
+  superseded.routes["repos/github/evals-action/releases?per_page=100&page=1"].push({
+    tag_name: "v0.2.2", draft: false, prerelease: false,
+  });
+  superseded.routes["repos/github/evals-action/commits/v0.2.2"] = { sha: newerSha };
+  superseded.routes[`repos/github/evals-action/compare/${oldPinSha}...${newerSha}`] = { status: "ahead" };
+  for (const f of [omitted, superseded]) {
+    assert.throws(() => completePinValidation({ repo, runId: 99, ...f }), /current combined pin plan/i);
+    assert.deepEqual(f.calls, []);
   }
 });
 
@@ -191,7 +235,11 @@ test("Validate verifies the combined pin branch under either PR or dispatch even
   for (const event of ["pull_request", "workflow_dispatch"]) {
     for (const kind of ["action", "plugin", "both"]) {
       const prBranch = branch;
-      const github = { repository: repo, event_name: event, head_ref: event === "pull_request" ? prBranch : "", ref_name: event === "pull_request" ? "42/merge" : prBranch };
+      const github = {
+        repository: repo, event_name: event, head_ref: event === "pull_request" ? prBranch : "",
+        ref_name: event === "pull_request" ? "42/merge" : prBranch,
+        event: event === "pull_request" ? { pull_request: { head: { repo: { full_name: repo } } } } : {},
+      };
       const allowed = (values) => Boolean(runInNewContext(workflow.jobs["validate-pin"].if, {
         github: values, startsWith: (text, prefix) => text.startsWith(prefix),
       }));
@@ -214,6 +262,26 @@ test("Validate verifies the combined pin branch under either PR or dispatch even
       }), /expected verified automation identity/);
     }
   }
+});
+
+test("ordinary forks named like the pin branch bypass only the bot-specific validation", () => {
+  const pr = JSON.parse(fixture().api(`repos/${repo}/pulls/42`).body);
+  pr.head.repo = { full_name: "contributor/marketplace", fork: true };
+  pr.user = { login: "contributor", type: "User" };
+  const f = fixture({ change: { pr } });
+  assert.match(verifyCurrentPinPr({
+    repo, event: "pull_request", prNumber: 42, branch, headSha, ...f,
+  }), /Skipped.*fork/);
+  assert.deepEqual(f.apiCalls, [`repos/${repo}/pulls/42`]);
+  assert.deepEqual(f.calls, []);
+
+  const workflow = parse(readFileSync(new URL("../workflows/validate.yml", import.meta.url), "utf8"));
+  const github = {
+    repository: repo, event_name: "pull_request", head_ref: branch, ref_name: "42/merge",
+    event: { pull_request: pr },
+  };
+  assert.equal(Boolean(runInNewContext(workflow.jobs["validate-pin"].if, { github })), false);
+  assert.equal(workflow.jobs.lint.if, "${{ !cancelled() }}");
 });
 
 test("read-only pin validation rejects stale, malformed, or untrusted PR inputs", () => {
@@ -448,4 +516,32 @@ test("workflow runs trusted default-branch code with scoped permissions", () => 
   assert.equal(validate.jobs.lint.needs, "validate-pin");
   assert.equal(validate.jobs.lint.if, "${{ !cancelled() }}");
   assert.match(validate.jobs.lint.steps[0].if, /needs\.validate-pin\.result/);
+});
+
+test("only eligible successful pin dispatches enter shared completion concurrency or allocate a runner", () => {
+  const workflow = parse(readFileSync(new URL("../workflows/complete-pin-validation.yml", import.meta.url), "utf8"));
+  const run = {
+    id: 99, event: "workflow_dispatch", head_branch: branch, conclusion: "success",
+    head_repository: { full_name: repo },
+  };
+  const cases = [
+    { allowed: true },
+    { change: { event: "pull_request" } },
+    { change: { conclusion: "failure" } },
+    { change: { conclusion: "cancelled" } },
+    { change: { head_branch: "feature" } },
+    { change: { head_repository: { full_name: "contributor/marketplace" } } },
+    { enabled: "false" },
+    { repository: "other/marketplace" },
+  ];
+  for (const { change, enabled = "true", repository = repo, allowed = false } of cases) {
+    const context = {
+      github: { repository, event: { workflow_run: { ...run, ...change } } },
+      vars: { PIN_AUTOMATION: enabled },
+      format: (template, value) => template.replace("{0}", value),
+    };
+    const expression = workflow.concurrency.group.replace(/^\$\{\{\s*|\s*\}\}$/g, "");
+    assert.equal(runInNewContext(expression, context), allowed ? "update-plugin-pin" : "complete-pin-validation-99");
+    assert.equal(Boolean(runInNewContext(workflow.jobs.validate.if, context)), allowed);
+  }
 });
