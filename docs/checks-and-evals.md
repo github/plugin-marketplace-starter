@@ -164,8 +164,12 @@ automation does not review upstream releases for you; see
 
 1. Installs a GitHub App on the repository with read and write access to
    Actions, Contents and Pull requests.
-2. Stores the App's private key as the `PIN_APP_PRIVATE_KEY` secret in the
-   `pin-automation` environment, limited to the default branch.
+2. Authenticates the App from the default-branch-only `pin-automation`
+   environment—either by adding a GitHub Actions workload federation policy on
+   the App (scoped to this repository, default branch, `schedule` /
+   `workflow_dispatch` / `workflow_run`, and `environment: pin-automation`, no
+   stored secret) or by storing the App's private key as the
+   `PIN_APP_PRIVATE_KEY` secret in `pin-automation`.
 3. Lets the App bypass, in pull-request mode, only the ruleset that requires
    CodeOwner approval. The required `lint` check from GitHub Actions and the
    up-to-date rule stay in a separate ruleset that the App can't bypass.
@@ -190,7 +194,8 @@ run, or GitHub's rerun limits (50 reruns or 30 days) block a rerun, it pushes a
 fresh bot head, which starts a new run. The updater never dispatches Validate in App mode. App mode needs no human approval, separate `lint`
 commit status or GitHub auto-merge, and merges Action prereleases too. To hold a pin PR, convert
 it to a draft; the updater and the completion gate leave drafts alone. Only
-jobs running default-branch code receive the App key; Validate never does. To
+jobs running default-branch code in `pin-automation` receive the App OIDC token
+or optional App key; Validate never does. To
 return to keyless mode, repeat step 4 and unset `PIN_APP_CLIENT_ID`. App mode
 has not yet been verified live.
 
