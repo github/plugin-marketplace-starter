@@ -431,7 +431,8 @@ test("App mode retries an unchanged head by rerunning the PR's Validate run, onl
   useEnv(t, { GH_TOKEN: "synthetic-token", PIN_BOT_LOGIN: appBot });
   const mainSha = sha("3"), remoteSha = sha("4"), tree = sha("5"), freshSha = sha("6");
   const pr = { number: 7, draft: false, user: { login: appBot, type: "Bot" }, head: { sha: remoteSha, repo: { full_name: "o/r" } }, base: { ref: "main", repo: { default_branch: "main" } } };
-  const run = (id, status, extra = {}) => ({ id, event: "pull_request", head_branch: BRANCH, head_sha: remoteSha, status, run_attempt: 1, created_at: `2026-01-0${id}T00:00:00Z`, ...extra });
+  const run = (id, status, extra = {}) => ({ id, event: "pull_request", head_repository: { full_name: "o/r" }, head_branch: BRANCH, head_sha: remoteSha, status, run_attempt: 1, created_at: `2026-01-0${id}T00:00:00Z`, ...extra });
+  const fork = { head_repository: { full_name: "contributor/r" } };
   const runsEndpoint = `repos/o/r/actions/workflows/validate.yml/runs?branch=${encodeURIComponent(BRANCH)}`;
   const prsEndpoint = `repos/o/r/pulls?state=open&head=o:${encodeURIComponent(BRANCH)}`;
   for (const [runs, action] of [
@@ -446,6 +447,8 @@ test("App mode retries an unchanged head by rerunning the PR's Validate run, onl
     [[run(1, "in_progress"), run(2, "completed", { conclusion: "success", event: "workflow_dispatch" })], null],
     [[run(1, "in_progress"), run(2, "completed", { conclusion: "failure" })], null],
     [[run(1, "in_progress", { head_sha: sha("9") })], ["workflow", "run"]],
+    [[run(1, "in_progress", fork)], ["workflow", "run"]],
+    [[run(1, "completed", { conclusion: "failure" }), run(2, "completed", { conclusion: "failure", ...fork })], ["run", "rerun", "1"]],
     [[run(1, "completed", { conclusion: "failure", run_attempt: 50 })], "fresh"],
     [[run(1, "completed", { conclusion: "failure", created_at: "2025-12-01T00:00:00Z" })], "fresh"],
   ]) {
@@ -553,7 +556,7 @@ test("publisher reuses a completed exact-head Validate run for auto-merge and ma
       "repos/o/r/pulls/7": { ...pr, auto_merge: manual ? null : { enabled_at: "now" } },
       [`repos/o/r/branches/${encodeURIComponent(BRANCH)}`]: { commit: { sha: remoteSha, commit: { tree: { sha: tree } }, parents: [{ sha: mainSha }] } },
       [`repos/o/r/compare/${mainSha}...${remoteSha}`]: { ahead_by: 1, behind_by: 0, commits: [{ author: { login: bot }, committer: { login: bot } }] },
-      [validationRunsEndpoint]: { workflow_runs: [{ event: "workflow_dispatch", head_branch: BRANCH, head_sha: remoteSha, status: "completed", conclusion: "success", html_url: validationUrl }] },
+      [validationRunsEndpoint]: { workflow_runs: [{ event: "workflow_dispatch", head_repository: { full_name: "o/r" }, head_branch: BRANCH, head_sha: remoteSha, status: "completed", conclusion: "success", html_url: validationUrl }] },
       [`repos/o/r/commits/${remoteSha}/statuses?per_page=100`]: [{ context: "lint", state: "success", target_url: validationUrl, creator: { login: bot }, description: manual ? MANUAL_STATUS : "Validate passed." }],
     });
     const calls = [];
@@ -605,7 +608,7 @@ test("publisher retries Validate when completion did not bridge status and enabl
   const mainSha = sha("3"), remoteSha = sha("4"), tree = sha("5");
   const pr = { number: 7, state: "open", user: { login: bot, type: "Bot" }, head: { sha: remoteSha, repo: { full_name: "o/r" } }, base: { ref: "main", repo: { default_branch: "main" } } };
   const validationUrl = "https://github.com/o/r/actions/runs/99";
-  const successfulRun = { event: "workflow_dispatch", head_branch: BRANCH, head_sha: remoteSha, status: "completed", conclusion: "success", html_url: validationUrl };
+  const successfulRun = { event: "workflow_dispatch", head_repository: { full_name: "o/r" }, head_branch: BRANCH, head_sha: remoteSha, status: "completed", conclusion: "success", html_url: validationUrl };
   const validStatus = { context: "lint", state: "success", target_url: validationUrl, creator: { login: bot } };
   const cases = [
     { autoMerge: null, statuses: [] },
@@ -648,8 +651,8 @@ test("publisher selects the newest matching Validate run before inspecting its s
     [`repos/o/r/branches/${encodeURIComponent(BRANCH)}`]: { commit: { sha: remoteSha, commit: { tree: { sha: tree } }, parents: [{ sha: mainSha }] } },
     [`repos/o/r/compare/${mainSha}...${remoteSha}`]: { ahead_by: 1, behind_by: 0, commits: [{ author: { login: bot }, committer: { login: bot } }] },
     [validationRunsEndpoint]: { workflow_runs: [
-      { event: "workflow_dispatch", head_branch: BRANCH, head_sha: remoteSha, status: "completed", conclusion: "failure", html_url: "https://github.com/o/r/actions/runs/100", created_at: "2026-02-02T00:00:00Z" },
-      { event: "workflow_dispatch", head_branch: BRANCH, head_sha: remoteSha, status: "completed", conclusion: "success", html_url: validationUrl, created_at: "2026-02-01T00:00:00Z" },
+      { event: "workflow_dispatch", head_repository: { full_name: "o/r" }, head_branch: BRANCH, head_sha: remoteSha, status: "completed", conclusion: "failure", html_url: "https://github.com/o/r/actions/runs/100", created_at: "2026-02-02T00:00:00Z" },
+      { event: "workflow_dispatch", head_repository: { full_name: "o/r" }, head_branch: BRANCH, head_sha: remoteSha, status: "completed", conclusion: "success", html_url: validationUrl, created_at: "2026-02-01T00:00:00Z" },
     ] },
     [`repos/o/r/commits/${remoteSha}/statuses?per_page=100`]: [{ context: "lint", state: "success", target_url: validationUrl, creator: { login: bot } }],
   });
@@ -674,7 +677,7 @@ test("publisher refuses completed validation reuse if the PR head changed during
     "repos/o/r/pulls/7": { ...pr, head: { ...pr.head, sha: sha("a") }, auto_merge: { enabled_at: "now" } },
     [`repos/o/r/branches/${encodeURIComponent(BRANCH)}`]: { commit: { sha: remoteSha, commit: { tree: { sha: tree } }, parents: [{ sha: mainSha }] } },
     [`repos/o/r/compare/${mainSha}...${remoteSha}`]: { ahead_by: 1, behind_by: 0, commits: [{ author: { login: bot }, committer: { login: bot } }] },
-    [validationRunsEndpoint]: { workflow_runs: [{ event: "workflow_dispatch", head_branch: BRANCH, head_sha: remoteSha, status: "completed", conclusion: "success", html_url: "https://github.com/o/r/actions/runs/99" }] },
+    [validationRunsEndpoint]: { workflow_runs: [{ event: "workflow_dispatch", head_repository: { full_name: "o/r" }, head_branch: BRANCH, head_sha: remoteSha, status: "completed", conclusion: "success", html_url: "https://github.com/o/r/actions/runs/99" }] },
   });
   const calls = [];
   assert.throws(() => publish(api, "o/r", { title: "update", bodyFile: "body", execute: (command, args) => {
@@ -697,7 +700,7 @@ test("publisher avoids duplicate Validate dispatch while the current-head run is
       [`repos/o/r/pulls?state=open&head=o:${encodeURIComponent(BRANCH)}`]: [pr],
       [`repos/o/r/branches/${encodeURIComponent(BRANCH)}`]: { commit: { sha: remoteSha, commit: { tree: { sha: tree } }, parents: [{ sha: mainSha }] } },
       [`repos/o/r/compare/${mainSha}...${remoteSha}`]: { ahead_by: 1, behind_by: 0, commits: [{ author: { login: bot }, committer: { login: bot } }] },
-      [validationRunsEndpoint]: { workflow_runs: [{ event: "workflow_dispatch", head_branch: BRANCH, head_sha: remoteSha, status }] },
+      [validationRunsEndpoint]: { workflow_runs: [{ event: "workflow_dispatch", head_repository: { full_name: "o/r" }, head_branch: BRANCH, head_sha: remoteSha, status }] },
     });
     const calls = [];
     publish(api, "o/r", { title: "update", bodyFile: "body", execute: (command, args) => {

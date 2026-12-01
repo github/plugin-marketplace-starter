@@ -246,6 +246,7 @@ function validationRuns(api, repo, head, events) {
   if (!Array.isArray(result.workflow_runs)) throw new Error("Validate workflow-runs response is not an array.");
   return result.workflow_runs.filter((run) =>
     events.includes(run.event) &&
+    run.head_repository?.full_name === repo &&
     run.head_branch === BRANCH &&
     run.head_sha === head,
   );
