@@ -183,7 +183,8 @@ author and committer, every Validate job and the recomputed combined plan. It
 also compares the exact head with the default branch, requires it to be up to
 date and to change only the pin files, then squash-merges that head with the
 App token. It skips a stale head; the next updater run rebuilds it on the
-current default branch. App mode needs no human approval, separate `lint`
+current default branch. If Validate fails on an unchanged head, the next updater
+run reruns the PR's own Validate run. App mode needs no human approval, separate `lint`
 commit status or GitHub auto-merge, and merges Action prereleases too. To hold a pin PR, convert
 it to a draft; the updater and the completion gate leave drafts alone. Only
 jobs running default-branch code receive the App key; Validate never does. To

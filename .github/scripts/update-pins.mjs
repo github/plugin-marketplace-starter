@@ -225,6 +225,7 @@ function reconcileOpenPr(api, repo, execute, { blocked, dryRun }) {
   if (isHeld(api, repo, current)) return `Pin PR #${pr.number} is held by a maintainer; leaving it open.`;
   const beforeClose = getJson(api, endpoint);
   if (beforeClose.state !== "open" || beforeClose.head?.sha !== pr.head?.sha) throw new Error(`Open PR #${pr.number} changed before stale pin-plan cleanup.`);
+  if (appMode() && beforeClose.draft === true) return `Pin PR #${pr.number} is held by a maintainer; leaving it open.`;
   execute("gh", ["pr", "close", String(pr.number), "-R", repo, "--comment", "Closing obsolete pin PR because the current release plan has no update."]);
   return `Closed obsolete pin PR #${pr.number}.`;
 }
@@ -283,7 +284,8 @@ export function publish(api, repo, { title, bodyFile, execute = run, wait = (ms)
   if (!title || !bodyFile || !process.env.GH_TOKEN) throw new Error("Publication requires a title, body file, and GH_TOKEN.");
   const bot = botLogin();
   const pr = openPr(api, repo);
-  if (pr && isHeld(api, repo, pr)) return `Pin PR #${pr.number} is held by a maintainer; no update or validation was dispatched.`;
+  const heldMessage = `Pin PR #${pr?.number} is held by a maintainer; no update or validation was dispatched.`;
+  if (pr && isHeld(api, repo, pr)) return heldMessage;
   const base = pr?.base.ref ?? getJson(api, `repos/${repo}`).default_branch;
   const main = execute("git", ["rev-parse", "HEAD"]);
   const remote = remoteBranch(api, repo, main);
@@ -294,12 +296,13 @@ export function publish(api, repo, { title, bodyFile, execute = run, wait = (ms)
   execute("git", ["-c", `user.name=${bot}`, "-c", `user.email=${commitEmail(api, bot)}`, "commit", "--quiet", "--only", "-m", title, "--", ...pinFiles]);
   const localHead = execute("git", ["rev-parse", "HEAD"]);
   const decision = planPublish({ main, localTree: execute("git", ["rev-parse", "HEAD^{tree}"]), remote });
+  if (pr && (decision === "push" || appMode())) {
+    const currentPr = getJson(api, `repos/${repo}/pulls/${pr.number}`);
+    if (currentPr.state !== "open" || currentPr.head?.sha !== remote.sha) throw new Error(`Open PR #${pr.number} changed during publication.`);
+    if (appMode() && currentPr.draft === true) return heldMessage;
+    if (decision === "push" && currentPr.auto_merge) execute("gh", ["pr", "merge", String(pr.number), "-R", repo, "--disable-auto"]);
+  }
   if (decision === "push") {
-    if (pr) {
-      const currentPr = getJson(api, `repos/${repo}/pulls/${pr.number}`);
-      if (currentPr.state !== "open" || currentPr.head?.sha !== remote.sha) throw new Error(`Open PR #${pr.number} changed during publication.`);
-      if (currentPr.auto_merge) execute("gh", ["pr", "merge", String(pr.number), "-R", repo, "--disable-auto"]);
-    }
     const auth = Buffer.from(`x-access-token:${process.env.GH_TOKEN}`).toString("base64");
     console.log(`::add-mask::${auth}`);
     execute("git", ["push", "--quiet", `--force-with-lease=refs/heads/${BRANCH}:${remote?.sha ?? ""}`, "origin", `HEAD:refs/heads/${BRANCH}`], {
@@ -316,12 +319,15 @@ export function publish(api, repo, { title, bodyFile, execute = run, wait = (ms)
   }
   if (!current || current.head?.sha !== publishedHead) throw new Error(`No open PR found at the published ${BRANCH} head.`);
   if (appMode()) {
-    // App pushes and PR creation start Validate through pull_request events; dispatch only to retry an unchanged head.
+    // App pushes and PR creation start Validate through pull_request events. To retry an unchanged head, rerun the
+    // PR's own run so the retry lands in the PR's check suite; dispatch only when no pull_request run exists.
     const awaiting = `Pin PR #${current.number} is awaiting Validate; it merges automatically after every check passes.`;
     if (decision === "push" || !pr) return awaiting;
     const validation = currentValidationRun(api, repo, publishedHead, ["pull_request", "workflow_dispatch"]);
     if (validation && ["queued", "in_progress", "waiting"].includes(validation.status)) return `Pin PR #${current.number} already has a current-head Validate run.`;
-    execute("gh", ["workflow", "run", "validate.yml", "-R", repo, "--ref", BRANCH]);
+    const prRun = validation?.event === "pull_request" ? validation : validation && currentValidationRun(api, repo, publishedHead, ["pull_request"]);
+    if (prRun) execute("gh", ["run", "rerun", String(prRun.id), "-R", repo]);
+    else execute("gh", ["workflow", "run", "validate.yml", "-R", repo, "--ref", BRANCH]);
     return awaiting;
   }
   const existingValidation = decision === "skip" && pr ? currentValidationRun(api, repo, publishedHead) : undefined;

@@ -427,23 +427,28 @@ test("App mode publishes as the App bot, holds drafts, and leaves new heads to t
   }
 });
 
-test("App mode re-dispatches Validate for an unchanged head only without an active run", (t) => {
+test("App mode retries an unchanged head by rerunning the PR's Validate run, only without an active run", (t) => {
   useEnv(t, { GH_TOKEN: "synthetic-token", PIN_BOT_LOGIN: appBot });
   const mainSha = sha("3"), remoteSha = sha("4"), tree = sha("5");
   const pr = { number: 7, draft: false, user: { login: appBot, type: "Bot" }, head: { sha: remoteSha, repo: { full_name: "o/r" } }, base: { ref: "main", repo: { default_branch: "main" } } };
-  const run = (status, extra = {}) => ({ event: "pull_request", head_branch: BRANCH, head_sha: remoteSha, status, created_at: "2026-01-01T00:00:00Z", ...extra });
-  for (const [runs, dispatched] of [
-    [[], true],
-    [[run("completed", { conclusion: "failure" })], true],
-    [[run("in_progress")], false],
-    [[run("queued", { event: "workflow_dispatch" })], false],
-    [[run("in_progress", { head_sha: sha("9") })], true],
+  const run = (id, status, extra = {}) => ({ id, event: "pull_request", head_branch: BRANCH, head_sha: remoteSha, status, created_at: `2026-01-0${id}T00:00:00Z`, ...extra });
+  const runsEndpoint = `repos/o/r/actions/workflows/validate.yml/runs?branch=${encodeURIComponent(BRANCH)}`;
+  for (const [runs, action] of [
+    [[], ["workflow", "run"]],
+    [[run(1, "completed", { conclusion: "failure" })], ["run", "rerun", "1"]],
+    [[run(1, "completed", { conclusion: "failure" }), run(2, "completed", { conclusion: "failure", event: "workflow_dispatch" })], ["run", "rerun", "1"]],
+    [[run(2, "completed", { conclusion: "failure", event: "workflow_dispatch" })], ["workflow", "run"]],
+    [[run(1, "in_progress")], null],
+    [[run(1, "queued", { event: "workflow_dispatch" })], null],
+    [[run(1, "in_progress", { head_sha: sha("9") })], ["workflow", "run"]],
   ]) {
     const api = fakeApi({
       [`repos/o/r/pulls?state=open&head=o:${encodeURIComponent(BRANCH)}`]: [pr],
+      "repos/o/r/pulls/7": { state: "open", draft: false, head: { sha: remoteSha } },
       [`repos/o/r/branches/${encodeURIComponent(BRANCH)}`]: { commit: { sha: remoteSha, commit: { tree: { sha: tree } }, parents: [{ sha: mainSha }] } },
       [`repos/o/r/compare/${mainSha}...${remoteSha}`]: { ahead_by: 1, behind_by: 0, commits: [{ author: { login: appBot }, committer: { login: appBot } }] },
-      [`repos/o/r/actions/workflows/validate.yml/runs?branch=${encodeURIComponent(BRANCH)}&per_page=100`]: { workflow_runs: runs },
+      [`${runsEndpoint}&per_page=100`]: { workflow_runs: runs },
+      [`${runsEndpoint}&event=pull_request&per_page=100`]: { workflow_runs: runs.filter((entry) => entry.event === "pull_request") },
       [`users/${encodeURIComponent(appBot)}`]: appUser,
     });
     const calls = [];
@@ -453,11 +458,36 @@ test("App mode re-dispatches Validate for an unchanged head only without an acti
       if (args[0] === "status") return " M marketplace.json";
       return "";
     } });
-    assert.match(result, dispatched ? /awaiting Validate/ : /already has a current-head Validate run/);
+    assert.match(result, action ? /awaiting Validate/ : /already has a current-head Validate run/);
     assert.equal(calls.some((call) => call[1] === "push"), false);
-    assert.equal(calls.some((call) => call[1] === "workflow" && call[2] === "run"), dispatched);
+    const retries = calls.filter((call) => (call[1] === "workflow" && call[2] === "run") || (call[1] === "run" && call[2] === "rerun"));
+    assert.deepEqual(retries.map((call) => call.slice(1, action?.length + 1)), action ? [action] : []);
     assert.equal(calls.some((call) => call[1] === "pr" && call[2] === "merge"), false);
     assert.equal(api.calls.includes("graphql"), false);
+  }
+});
+
+test("App mode leaves a PR alone when a maintainer drafts it during publication", (t) => {
+  useEnv(t, { GH_TOKEN: "synthetic-token", PIN_BOT_LOGIN: appBot });
+  const mainSha = sha("3"), remoteSha = sha("4"), tree = sha("5");
+  const pr = { number: 7, draft: false, user: { login: appBot, type: "Bot" }, head: { sha: remoteSha, repo: { full_name: "o/r" } }, base: { ref: "main", repo: { default_branch: "main" } } };
+  for (const localTree of [tree, sha("6")]) {
+    const api = fakeApi({
+      [`repos/o/r/pulls?state=open&head=o:${encodeURIComponent(BRANCH)}`]: [pr],
+      "repos/o/r/pulls/7": { state: "open", draft: true, head: { sha: remoteSha } },
+      [`repos/o/r/branches/${encodeURIComponent(BRANCH)}`]: { commit: { sha: remoteSha, commit: { tree: { sha: tree } }, parents: [{ sha: mainSha }] } },
+      [`repos/o/r/compare/${mainSha}...${remoteSha}`]: { ahead_by: 1, behind_by: 0, commits: [{ author: { login: appBot }, committer: { login: appBot } }] },
+      [`users/${encodeURIComponent(appBot)}`]: appUser,
+    });
+    const calls = [];
+    const result = publish(api, "o/r", { title: "update", bodyFile: "body", execute: (command, args) => {
+      calls.push([command, ...args]);
+      if (args[0] === "rev-parse") return args[1] === "HEAD" ? mainSha : localTree;
+      if (args[0] === "status") return " M marketplace.json";
+      return "";
+    } });
+    assert.match(result, /held by a maintainer/);
+    assert.equal(calls.some((call) => call[1] === "push" || call[1] === "api" || call[1] === "workflow" || call[1] === "run" || call[1] === "pr"), false);
   }
 });
 
@@ -692,7 +722,7 @@ test("publication refuses duplicate automation PRs", (t) => {
 test("plan reconciles existing plugin PRs unless workflow_dispatch is a dry run", (t) => {
   const directory = mkdtempSync(join(tmpdir(), "pin-test-"));
   const previous = process.cwd();
-  const env = ["GITHUB_REPOSITORY", "GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY", "PIN_AUTOMATION_DRY_RUN"];
+  const env = ["GITHUB_REPOSITORY", "GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY", "PIN_AUTOMATION_DRY_RUN", "PIN_BOT_LOGIN"];
   const saved = Object.fromEntries(env.map((key) => [key, process.env[key]]));
   t.after(() => {
     process.chdir(previous);
@@ -717,7 +747,7 @@ test("plan reconciles existing plugin PRs unless workflow_dispatch is a dry run"
   mkdirSync(".github");
   writeFileSync(ACTION_PIN, actionText);
   const releasesEndpoint = "repos/github/evals/releases?per_page=100&page=1";
-  const runScenario = ({ blocked = false, dryRun = false, headChange, releaseResponse, held = false } = {}) => {
+  const runScenario = ({ blocked = false, dryRun = false, headChange, releaseResponse, held = false, draftBeforeClose = false } = {}) => {
     writeFileSync("marketplace.json", marketplace);
     writeFileSync(process.env.GITHUB_OUTPUT, "");
     writeFileSync(process.env.GITHUB_STEP_SUMMARY, "");
@@ -738,7 +768,8 @@ test("plan reconciles existing plugin PRs unless workflow_dispatch is a dry run"
         prReads += 1;
         const changed = headChange === "before-disable" || (headChange === "before-close" && prReads > 1);
         const value = changed ? { ...currentPr, head: { ...currentPr.head, sha: sha("a") } }
-          : held ? { ...currentPr, auto_merge: null } : currentPr;
+          : held ? { ...currentPr, auto_merge: null }
+            : draftBeforeClose && prReads > 1 ? { ...currentPr, draft: true } : currentPr;
         return { status: 200, body: JSON.stringify(value) };
       }
       return { status: 404, body: "{}" };
@@ -784,6 +815,13 @@ test("plan reconciles existing plugin PRs unless workflow_dispatch is a dry run"
   assert.match(dryRun.output, /changed=false/);
   assert.equal(dryRun.requests.includes(prListEndpoint), false);
   assert.deepEqual(dryRun.calls, []);
+
+  process.env.PIN_BOT_LOGIN = appBot;
+  pr.user = { login: appBot, type: "Bot" };
+  const appStale = runScenario();
+  assert.ok(appStale.calls.some((call) => call[1] === "pr" && call[2] === "close"));
+  const draftedBeforeClose = runScenario({ draftBeforeClose: true });
+  assert.equal(draftedBeforeClose.calls.some((call) => call[1] === "pr" && call[2] === "close"), false, "a draft made before cleanup must stay open");
 });
 
 test("publisher rejects missing credentials and does not continue after an upstream API denial", (t) => {
