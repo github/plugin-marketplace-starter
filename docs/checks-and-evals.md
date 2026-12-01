@@ -183,7 +183,8 @@ author and committer, every Validate job and the recomputed combined plan. It
 also compares the exact head with the default branch, requires it to be up to
 date and to change only the pin files, then squash-merges that head with the
 App token. It skips a stale head; the next updater run rebuilds it on the
-current default branch. If Validate fails on an unchanged head, the next updater
+current default branch. If Validate fails on an unchanged head and no
+current-head Validate run is still running, the next updater
 run reruns the PR's own Validate run. Once GitHub's rerun limits (50 reruns or 30
 days) block that, it pushes a fresh bot head, which starts a new run. App mode needs no human approval, separate `lint`
 commit status or GitHub auto-merge, and merges Action prereleases too. To hold a pin PR, convert

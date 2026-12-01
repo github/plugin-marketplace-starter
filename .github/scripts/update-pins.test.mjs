@@ -444,6 +444,7 @@ test("App mode retries an unchanged head by rerunning the PR's Validate run, onl
     [[run(1, "requested")], null],
     [[run(1, "queued", { event: "workflow_dispatch" })], null],
     [[run(1, "in_progress"), run(2, "completed", { conclusion: "success", event: "workflow_dispatch" })], null],
+    [[run(1, "in_progress"), run(2, "completed", { conclusion: "failure" })], null],
     [[run(1, "in_progress", { head_sha: sha("9") })], ["workflow", "run"]],
     [[run(1, "completed", { conclusion: "failure", run_attempt: 50 })], "fresh"],
     [[run(1, "completed", { conclusion: "failure", created_at: "2025-12-01T00:00:00Z" })], "fresh"],
@@ -454,7 +455,6 @@ test("App mode retries an unchanged head by rerunning the PR's Validate run, onl
       [`repos/o/r/branches/${encodeURIComponent(BRANCH)}`]: { commit: { sha: remoteSha, commit: { tree: { sha: tree } }, parents: [{ sha: mainSha }] } },
       [`repos/o/r/compare/${mainSha}...${remoteSha}`]: { ahead_by: 1, behind_by: 0, commits: [{ author: { login: appBot }, committer: { login: appBot } }] },
       [`${runsEndpoint}&per_page=100`]: { workflow_runs: runs },
-      [`${runsEndpoint}&event=pull_request&per_page=100`]: { workflow_runs: runs.filter((entry) => entry.event === "pull_request") },
       [`users/${encodeURIComponent(appBot)}`]: appUser,
     });
     const api = Object.assign((endpoint) => endpoint === prsEndpoint

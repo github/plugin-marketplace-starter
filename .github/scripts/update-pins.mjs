@@ -240,15 +240,18 @@ function remoteBranch(api, repo, main) {
   return { sha: commit.sha, tree: commit.commit.tree.sha, parents: commit.parents.map((parent) => parent.sha), aheadBy: comparison.ahead_by, behindBy: comparison.behind_by, authors: comparison.commits.flatMap((entry) => [entry.author?.login, entry.committer?.login]) };
 }
 
-function currentValidationRun(api, repo, head, events = ["workflow_dispatch"]) {
+function validationRuns(api, repo, head, events) {
   const eventFilter = events.length === 1 ? `&event=${events[0]}` : "";
   const result = getJson(api, `repos/${repo}/actions/workflows/validate.yml/runs?branch=${encodeURIComponent(BRANCH)}${eventFilter}&per_page=100`);
   if (!Array.isArray(result.workflow_runs)) throw new Error("Validate workflow-runs response is not an array.");
-  const matching = result.workflow_runs.filter((run) =>
+  return result.workflow_runs.filter((run) =>
     events.includes(run.event) &&
     run.head_branch === BRANCH &&
     run.head_sha === head,
   );
+}
+
+function newestRun(matching) {
   if (matching.length < 2) return matching[0];
   const timestamps = matching.map((run) => Date.parse(run.created_at ?? ""));
   if (timestamps.some((timestamp) => !Number.isFinite(timestamp))) throw new Error("Matching Validate runs are missing valid creation timestamps.");
@@ -260,9 +263,10 @@ function currentValidationRun(api, repo, head, events = ["workflow_dispatch"]) {
 // GitHub reruns a workflow run at most 50 times and only within 30 days of its creation (a day of margin is kept).
 // Past either limit, an unchanged App head is republished so its pull_request event starts a new run.
 function appValidationRetry(api, repo, head, now) {
-  const latest = currentValidationRun(api, repo, head, ["pull_request", "workflow_dispatch"]);
-  const run = latest?.event === "pull_request" ? latest : latest && currentValidationRun(api, repo, head, ["pull_request"]);
-  if ([latest, run].some((entry) => entry && entry.status !== "completed")) return { active: true };
+  // A rerun keeps its creation time, so any current-head run may be the active one.
+  const runs = validationRuns(api, repo, head, ["pull_request", "workflow_dispatch"]);
+  if (runs.some((entry) => entry.status !== "completed")) return { active: true };
+  const run = newestRun(runs.filter((entry) => entry.event === "pull_request"));
   if (!run) return {};
   const rerunnable = Number.isSafeInteger(run.run_attempt) && run.run_attempt < 50 && now - Date.parse(run.created_at ?? "") < 29 * 86_400_000;
   return rerunnable ? { run } : { fresh: true };
@@ -340,7 +344,7 @@ export function publish(api, repo, { title, bodyFile, execute = run, wait = (ms)
     else execute("gh", ["workflow", "run", "validate.yml", "-R", repo, "--ref", BRANCH]);
     return awaiting;
   }
-  const existingValidation = decision === "skip" && pr ? currentValidationRun(api, repo, publishedHead) : undefined;
+  const existingValidation = decision === "skip" && pr ? newestRun(validationRuns(api, repo, publishedHead, ["workflow_dispatch"])) : undefined;
   const validationActive = existingValidation && ["queued", "in_progress", "waiting"].includes(existingValidation.status);
   const completionApplied = existingValidation?.status === "completed" && completionHasTakenEffect(api, repo, current, publishedHead, existingValidation);
   if (!validationActive && !completionApplied) execute("gh", ["workflow", "run", "validate.yml", "-R", repo, "--ref", BRANCH]);
