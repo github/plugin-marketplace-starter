@@ -112,8 +112,9 @@ upstream changes for you.
 For zero-touch updates, an administrator can instead run the automation as a
 GitHub App: install it with Actions, Contents and Pull requests write access,
 authenticate it from the default-branch-only `pin-automation` environment via a
-GitHub Actions workload federation policy (or an optional `PIN_APP_PRIVATE_KEY`
-secret), let it bypass only the CodeOwner-approval
+GitHub Actions workload federation policy for a private App owned by the
+repository's organization (or a `PIN_APP_PRIVATE_KEY` secret for public or
+externally owned Apps), let it bypass only the CodeOwner-approval
 ruleset in pull-request mode (keeping the strict `lint` check in a ruleset it
 can't bypass), close any open pin PR and delete its branch, and set the
 `PIN_APP_CLIENT_ID` and `PIN_APP_SLUG` variables. The App bot then opens the

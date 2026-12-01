@@ -166,10 +166,11 @@ automation does not review upstream releases for you; see
    Actions, Contents and Pull requests.
 2. Authenticates the App from the default-branch-only `pin-automation`
    environment—either by adding a GitHub Actions workload federation policy on
-   the App (scoped to this repository, default branch, `schedule` /
-   `workflow_dispatch` / `workflow_run`, and `environment: pin-automation`, no
-   stored secret) or by storing the App's private key as the
-   `PIN_APP_PRIVATE_KEY` secret in `pin-automation`.
+   a private App owned by the repository's organization (scoped to this
+   repository, default branch, `schedule` / `workflow_dispatch` /
+   `workflow_run`, and `environment: pin-automation`, with no stored secret) or
+   by storing the App's private key as the `PIN_APP_PRIVATE_KEY` secret in
+   `pin-automation` (required for public or externally owned Apps).
 3. Lets the App bypass, in pull-request mode, only the ruleset that requires
    CodeOwner approval. The required `lint` check from GitHub Actions and the
    up-to-date rule stay in a separate ruleset that the App can't bypass.
