@@ -427,7 +427,7 @@ test("App mode publishes as the App bot, holds drafts, and leaves new heads to t
   }
 });
 
-test("App mode retries an unchanged head by rerunning the PR's Validate run, only without an active run and within rerun limits", (t) => {
+test("App mode retries an unchanged head by rerunning the PR's Validate run, otherwise pushes a fresh head and never dispatches", (t) => {
   useEnv(t, { GH_TOKEN: "synthetic-token", PIN_BOT_LOGIN: appBot });
   const mainSha = sha("3"), remoteSha = sha("4"), tree = sha("5"), freshSha = sha("6");
   const pr = { number: 7, draft: false, user: { login: appBot, type: "Bot" }, head: { sha: remoteSha, repo: { full_name: "o/r" } }, base: { ref: "main", repo: { default_branch: "main" } } };
@@ -436,18 +436,18 @@ test("App mode retries an unchanged head by rerunning the PR's Validate run, onl
   const runsEndpoint = `repos/o/r/actions/workflows/validate.yml/runs?branch=${encodeURIComponent(BRANCH)}`;
   const prsEndpoint = `repos/o/r/pulls?state=open&head=o:${encodeURIComponent(BRANCH)}`;
   for (const [runs, action] of [
-    [[], ["workflow", "run"]],
+    [[], "fresh"],
     [[run(1, "completed", { conclusion: "failure" })], ["run", "rerun", "1"]],
     [[run(1, "completed", { conclusion: "failure" }), run(2, "completed", { conclusion: "failure", event: "workflow_dispatch" })], ["run", "rerun", "1"]],
-    [[run(2, "completed", { conclusion: "failure", event: "workflow_dispatch" })], ["workflow", "run"]],
+    [[run(2, "completed", { conclusion: "failure", event: "workflow_dispatch" })], "fresh"],
     [[run(1, "in_progress")], null],
     [[run(1, "pending")], null],
     [[run(1, "requested")], null],
     [[run(1, "queued", { event: "workflow_dispatch" })], null],
     [[run(1, "in_progress"), run(2, "completed", { conclusion: "success", event: "workflow_dispatch" })], null],
     [[run(1, "in_progress"), run(2, "completed", { conclusion: "failure" })], null],
-    [[run(1, "in_progress", { head_sha: sha("9") })], ["workflow", "run"]],
-    [[run(1, "in_progress", fork)], ["workflow", "run"]],
+    [[run(1, "in_progress", { head_sha: sha("9") })], "fresh"],
+    [[run(1, "in_progress", fork)], "fresh"],
     [[run(1, "completed", { conclusion: "failure" }), run(2, "completed", { conclusion: "failure", ...fork })], ["run", "rerun", "1"]],
     [[run(1, "completed", { conclusion: "failure", run_attempt: 50 })], "fresh"],
     [[run(1, "completed", { conclusion: "failure", created_at: "2025-12-01T00:00:00Z" })], "fresh"],

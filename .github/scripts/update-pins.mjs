@@ -262,13 +262,14 @@ function newestRun(matching) {
 }
 
 // GitHub reruns a workflow run at most 50 times and only within 30 days of its creation (a day of margin is kept).
-// Past either limit, an unchanged App head is republished so its pull_request event starts a new run.
+// Past either limit, or without a pull_request run, an unchanged App head is republished so its pull_request event
+// starts a new run in the PR's check suite.
 function appValidationRetry(api, repo, head, now) {
   // A rerun keeps its creation time, so any current-head run may be the active one.
   const runs = validationRuns(api, repo, head, ["pull_request", "workflow_dispatch"]);
   if (runs.some((entry) => entry.status !== "completed")) return { active: true };
   const run = newestRun(runs.filter((entry) => entry.event === "pull_request"));
-  if (!run) return {};
+  if (!run) return { fresh: true };
   const rerunnable = Number.isSafeInteger(run.run_attempt) && run.run_attempt < 50 && now - Date.parse(run.created_at ?? "") < 29 * 86_400_000;
   return rerunnable ? { run } : { fresh: true };
 }
@@ -336,13 +337,11 @@ export function publish(api, repo, { title, bodyFile, execute = run, wait = (ms)
   if (!current || current.head?.sha !== publishedHead) throw new Error(`No open PR found at the published ${BRANCH} head.`);
   if (appMode()) {
     // App pushes and PR creation start Validate through pull_request events. To retry an unchanged head, rerun the
-    // PR's own run so the retry lands in the PR's check suite; dispatch only when no pull_request run exists. Past
-    // GitHub's rerun limits, the fresh head pushed above starts a new pull_request run instead.
+    // PR's own run so the retry lands in the PR's check suite. Without a rerunnable pull_request run, the fresh head
+    // pushed above starts a new pull_request run instead.
     const awaiting = `Pin PR #${current.number} is awaiting Validate; it merges automatically after every check passes.`;
-    if (!retry || retry.fresh) return awaiting;
-    if (retry.active) return `Pin PR #${current.number} already has a current-head Validate run.`;
-    if (retry.run) execute("gh", ["run", "rerun", String(retry.run.id), "-R", repo]);
-    else execute("gh", ["workflow", "run", "validate.yml", "-R", repo, "--ref", BRANCH]);
+    if (retry?.active) return `Pin PR #${current.number} already has a current-head Validate run.`;
+    if (retry?.run) execute("gh", ["run", "rerun", String(retry.run.id), "-R", repo]);
     return awaiting;
   }
   const existingValidation = decision === "skip" && pr ? newestRun(validationRuns(api, repo, publishedHead, ["workflow_dispatch"])) : undefined;
