@@ -427,23 +427,29 @@ test("App mode publishes as the App bot, holds drafts, and leaves new heads to t
   }
 });
 
-test("App mode retries an unchanged head by rerunning the PR's Validate run, only without an active run", (t) => {
+test("App mode retries an unchanged head by rerunning the PR's Validate run, only without an active run and within rerun limits", (t) => {
   useEnv(t, { GH_TOKEN: "synthetic-token", PIN_BOT_LOGIN: appBot });
-  const mainSha = sha("3"), remoteSha = sha("4"), tree = sha("5");
+  const mainSha = sha("3"), remoteSha = sha("4"), tree = sha("5"), freshSha = sha("6");
   const pr = { number: 7, draft: false, user: { login: appBot, type: "Bot" }, head: { sha: remoteSha, repo: { full_name: "o/r" } }, base: { ref: "main", repo: { default_branch: "main" } } };
-  const run = (id, status, extra = {}) => ({ id, event: "pull_request", head_branch: BRANCH, head_sha: remoteSha, status, created_at: `2026-01-0${id}T00:00:00Z`, ...extra });
+  const run = (id, status, extra = {}) => ({ id, event: "pull_request", head_branch: BRANCH, head_sha: remoteSha, status, run_attempt: 1, created_at: `2026-01-0${id}T00:00:00Z`, ...extra });
   const runsEndpoint = `repos/o/r/actions/workflows/validate.yml/runs?branch=${encodeURIComponent(BRANCH)}`;
+  const prsEndpoint = `repos/o/r/pulls?state=open&head=o:${encodeURIComponent(BRANCH)}`;
   for (const [runs, action] of [
     [[], ["workflow", "run"]],
     [[run(1, "completed", { conclusion: "failure" })], ["run", "rerun", "1"]],
     [[run(1, "completed", { conclusion: "failure" }), run(2, "completed", { conclusion: "failure", event: "workflow_dispatch" })], ["run", "rerun", "1"]],
     [[run(2, "completed", { conclusion: "failure", event: "workflow_dispatch" })], ["workflow", "run"]],
     [[run(1, "in_progress")], null],
+    [[run(1, "pending")], null],
+    [[run(1, "requested")], null],
     [[run(1, "queued", { event: "workflow_dispatch" })], null],
+    [[run(1, "in_progress"), run(2, "completed", { conclusion: "success", event: "workflow_dispatch" })], null],
     [[run(1, "in_progress", { head_sha: sha("9") })], ["workflow", "run"]],
+    [[run(1, "completed", { conclusion: "failure", run_attempt: 50 })], "fresh"],
+    [[run(1, "completed", { conclusion: "failure", created_at: "2025-12-01T00:00:00Z" })], "fresh"],
   ]) {
-    const api = fakeApi({
-      [`repos/o/r/pulls?state=open&head=o:${encodeURIComponent(BRANCH)}`]: [pr],
+    let committed = false, pushed = false;
+    const routes = fakeApi({
       "repos/o/r/pulls/7": { state: "open", draft: false, head: { sha: remoteSha } },
       [`repos/o/r/branches/${encodeURIComponent(BRANCH)}`]: { commit: { sha: remoteSha, commit: { tree: { sha: tree } }, parents: [{ sha: mainSha }] } },
       [`repos/o/r/compare/${mainSha}...${remoteSha}`]: { ahead_by: 1, behind_by: 0, commits: [{ author: { login: appBot }, committer: { login: appBot } }] },
@@ -451,17 +457,23 @@ test("App mode retries an unchanged head by rerunning the PR's Validate run, onl
       [`${runsEndpoint}&event=pull_request&per_page=100`]: { workflow_runs: runs.filter((entry) => entry.event === "pull_request") },
       [`users/${encodeURIComponent(appBot)}`]: appUser,
     });
+    const api = Object.assign((endpoint) => endpoint === prsEndpoint
+      ? { status: 200, body: JSON.stringify([{ ...pr, head: { ...pr.head, sha: pushed ? freshSha : remoteSha } }]) }
+      : routes(endpoint), { calls: routes.calls });
     const calls = [];
-    const result = publish(api, "o/r", { title: "update", bodyFile: "body", execute: (command, args) => {
+    const result = publish(api, "o/r", { title: "update", bodyFile: "body", now: () => Date.parse("2026-01-10T00:00:00Z"), execute: (command, args) => {
       calls.push([command, ...args]);
-      if (args[0] === "rev-parse") return args[1] === "HEAD" ? mainSha : tree;
+      if (args[0] === "rev-parse") return args[1] === "HEAD" ? (committed ? freshSha : mainSha) : tree;
       if (args[0] === "status") return " M marketplace.json";
+      if (args.includes("commit")) committed = true;
+      if (args[0] === "push") pushed = true;
       return "";
     } });
     assert.match(result, action ? /awaiting Validate/ : /already has a current-head Validate run/);
-    assert.equal(calls.some((call) => call[1] === "push"), false);
+    assert.equal(calls.find((call) => call[1] === "push")?.[3], action === "fresh" ? `--force-with-lease=refs/heads/${BRANCH}:${remoteSha}` : undefined);
+    const expected = Array.isArray(action) ? action : undefined;
     const retries = calls.filter((call) => (call[1] === "workflow" && call[2] === "run") || (call[1] === "run" && call[2] === "rerun"));
-    assert.deepEqual(retries.map((call) => call.slice(1, action?.length + 1)), action ? [action] : []);
+    assert.deepEqual(retries.map((call) => call.slice(1, (expected?.length ?? 0) + 1)), expected ? [expected] : []);
     assert.equal(calls.some((call) => call[1] === "pr" && call[2] === "merge"), false);
     assert.equal(api.calls.includes("graphql"), false);
   }

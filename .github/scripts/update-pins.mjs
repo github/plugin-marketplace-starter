@@ -257,6 +257,17 @@ function currentValidationRun(api, repo, head, events = ["workflow_dispatch"]) {
     .sort((a, b) => b.timestamp - a.timestamp || Number(b.run.run_number ?? b.run.id) - Number(a.run.run_number ?? a.run.id))[0].run;
 }
 
+// GitHub reruns a workflow run at most 50 times and only within 30 days of its creation (a day of margin is kept).
+// Past either limit, an unchanged App head is republished so its pull_request event starts a new run.
+function appValidationRetry(api, repo, head, now) {
+  const latest = currentValidationRun(api, repo, head, ["pull_request", "workflow_dispatch"]);
+  const run = latest?.event === "pull_request" ? latest : latest && currentValidationRun(api, repo, head, ["pull_request"]);
+  if ([latest, run].some((entry) => entry && entry.status !== "completed")) return { active: true };
+  if (!run) return {};
+  const rerunnable = Number.isSafeInteger(run.run_attempt) && run.run_attempt < 50 && now - Date.parse(run.created_at ?? "") < 29 * 86_400_000;
+  return rerunnable ? { run } : { fresh: true };
+}
+
 function completionHasTakenEffect(api, repo, pr, head, validation) {
   const current = getJson(api, `repos/${repo}/pulls/${pr.number}`);
   if (current.state !== "open" || current.head?.sha !== head) throw new Error(`Open PR #${pr.number} changed during completion verification.`);
@@ -280,7 +291,7 @@ function commitEmail(api, bot) {
   return `${user.id}+${bot}@users.noreply.github.com`;
 }
 
-export function publish(api, repo, { title, bodyFile, execute = run, wait = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms) }) {
+export function publish(api, repo, { title, bodyFile, execute = run, wait = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms), now = Date.now }) {
   if (!title || !bodyFile || !process.env.GH_TOKEN) throw new Error("Publication requires a title, body file, and GH_TOKEN.");
   const bot = botLogin();
   const pr = openPr(api, repo);
@@ -295,13 +306,13 @@ export function publish(api, repo, { title, bodyFile, execute = run, wait = (ms)
   execute("git", ["add", "--", ...pinFiles]);
   execute("git", ["-c", `user.name=${bot}`, "-c", `user.email=${commitEmail(api, bot)}`, "commit", "--quiet", "--only", "-m", title, "--", ...pinFiles]);
   const localHead = execute("git", ["rev-parse", "HEAD"]);
-  const decision = planPublish({ main, localTree: execute("git", ["rev-parse", "HEAD^{tree}"]), remote });
-  if (pr && (decision === "push" || appMode())) {
-    const currentPr = getJson(api, `repos/${repo}/pulls/${pr.number}`);
-    if (currentPr.state !== "open" || currentPr.head?.sha !== remote.sha) throw new Error(`Open PR #${pr.number} changed during publication.`);
-    if (appMode() && currentPr.draft === true) return heldMessage;
-    if (decision === "push" && currentPr.auto_merge) execute("gh", ["pr", "merge", String(pr.number), "-R", repo, "--disable-auto"]);
-  }
+  let decision = planPublish({ main, localTree: execute("git", ["rev-parse", "HEAD^{tree}"]), remote });
+  const currentPr = pr && (decision === "push" || appMode()) ? getJson(api, `repos/${repo}/pulls/${pr.number}`) : undefined;
+  if (currentPr && (currentPr.state !== "open" || currentPr.head?.sha !== remote.sha)) throw new Error(`Open PR #${pr.number} changed during publication.`);
+  if (appMode() && currentPr?.draft === true) return heldMessage;
+  const retry = appMode() && pr && decision === "skip" ? appValidationRetry(api, repo, remote.sha, now()) : undefined;
+  if (retry?.fresh) decision = "push";
+  if (decision === "push" && currentPr?.auto_merge) execute("gh", ["pr", "merge", String(pr.number), "-R", repo, "--disable-auto"]);
   if (decision === "push") {
     const auth = Buffer.from(`x-access-token:${process.env.GH_TOKEN}`).toString("base64");
     console.log(`::add-mask::${auth}`);
@@ -320,13 +331,12 @@ export function publish(api, repo, { title, bodyFile, execute = run, wait = (ms)
   if (!current || current.head?.sha !== publishedHead) throw new Error(`No open PR found at the published ${BRANCH} head.`);
   if (appMode()) {
     // App pushes and PR creation start Validate through pull_request events. To retry an unchanged head, rerun the
-    // PR's own run so the retry lands in the PR's check suite; dispatch only when no pull_request run exists.
+    // PR's own run so the retry lands in the PR's check suite; dispatch only when no pull_request run exists. Past
+    // GitHub's rerun limits, the fresh head pushed above starts a new pull_request run instead.
     const awaiting = `Pin PR #${current.number} is awaiting Validate; it merges automatically after every check passes.`;
-    if (decision === "push" || !pr) return awaiting;
-    const validation = currentValidationRun(api, repo, publishedHead, ["pull_request", "workflow_dispatch"]);
-    if (validation && ["queued", "in_progress", "waiting"].includes(validation.status)) return `Pin PR #${current.number} already has a current-head Validate run.`;
-    const prRun = validation?.event === "pull_request" ? validation : validation && currentValidationRun(api, repo, publishedHead, ["pull_request"]);
-    if (prRun) execute("gh", ["run", "rerun", String(prRun.id), "-R", repo]);
+    if (!retry || retry.fresh) return awaiting;
+    if (retry.active) return `Pin PR #${current.number} already has a current-head Validate run.`;
+    if (retry.run) execute("gh", ["run", "rerun", String(retry.run.id), "-R", repo]);
     else execute("gh", ["workflow", "run", "validate.yml", "-R", repo, "--ref", BRANCH]);
     return awaiting;
   }
