@@ -121,8 +121,9 @@ can't bypass), close any open pin PR and delete its branch, and set the
 PR, Validate runs on its `pull_request` event, and the completion workflow
 repeats the same trusted checks, requires an up-to-date head that changes only
 the pin files and squash-merges that exact head, prereleases included, with no
-human step. Convert a pin PR to a draft to hold it. App mode has not yet been
-verified live.
+human step. Convert a pin PR to a draft to hold it. App mode with GitHub
+Actions OIDC has been verified live on a scheduled Plugin release (the
+private-key fallback has not).
 
 The starter's automation is specific to its own catalog and workflow files.
 Other marketplaces, new remote entries, branch or untagged refs, and different

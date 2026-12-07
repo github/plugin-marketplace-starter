@@ -198,7 +198,8 @@ it to a draft; the updater and the completion gate leave drafts alone. Only
 jobs running default-branch code in `pin-automation` receive the App OIDC token
 or optional App key; Validate never does. To
 return to keyless mode, repeat step 4 and unset `PIN_APP_CLIENT_ID`. App mode
-has not yet been verified live.
+with GitHub Actions OIDC has been verified live on a scheduled Plugin release
+(the private-key fallback has not been verified live).
 
 Remote checks prefer a root manifest declaring a supported Agent Plugins schema
 (1.0.0 or 1.1.0); unsupported Agent Plugins versions fail. Otherwise they use
