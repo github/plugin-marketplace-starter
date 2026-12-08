@@ -111,19 +111,16 @@ upstream changes for you.
 
 For zero-touch updates, an administrator can instead run the automation as a
 GitHub App: install it with Actions, Contents and Pull requests write access,
-authenticate it from the default-branch-only `pin-automation` environment via a
-GitHub Actions workload federation policy for a private App owned by the
-repository's organization (or a `PIN_APP_PRIVATE_KEY` secret for public or
-externally owned Apps), let it bypass only the CodeOwner-approval
+store its key as `PIN_APP_PRIVATE_KEY` in the default-branch-only
+`pin-automation` environment, let it bypass only the CodeOwner-approval
 ruleset in pull-request mode (keeping the strict `lint` check in a ruleset it
 can't bypass), close any open pin PR and delete its branch, and set the
 `PIN_APP_CLIENT_ID` and `PIN_APP_SLUG` variables. The App bot then opens the
 PR, Validate runs on its `pull_request` event, and the completion workflow
 repeats the same trusted checks, requires an up-to-date head that changes only
 the pin files and squash-merges that exact head, prereleases included, with no
-human step. Convert a pin PR to a draft to hold it. App mode with GitHub
-Actions OIDC has been verified live on a scheduled Plugin release (the
-private-key fallback has not).
+human step. Convert a pin PR to a draft to hold it. App mode with
+`PIN_APP_PRIVATE_KEY` has not yet been verified live.
 
 The starter's automation is specific to its own catalog and workflow files.
 Other marketplaces, new remote entries, branch or untagged refs, and different

@@ -611,7 +611,7 @@ test("workflow runs trusted default-branch code with scoped permissions", () => 
   const publisher = parse(readFileSync(new URL("../workflows/update-pins.yml", import.meta.url), "utf8"));
   const validate = parse(readFileSync(new URL("../workflows/validate.yml", import.meta.url), "utf8"));
   assert.deepEqual(workflow.on.workflow_run, { workflows: ["Validate"], types: ["completed"] });
-  assert.deepEqual(workflow.permissions, { actions: "read", contents: "write", "pull-requests": "write", statuses: "write", "id-token": "write" });
+  assert.deepEqual(workflow.permissions, { actions: "read", contents: "write", "pull-requests": "write", statuses: "write" });
   assert.deepEqual(validate.permissions, { contents: "read" });
   assert.match(workflow.concurrency.group, /github\.event\.workflow_run\.head_branch == 'automation\/update-plugin-pin'/);
   assert.match(workflow.concurrency.group, /format\('complete-pin-validation-\{0\}', github\.event\.workflow_run\.id\)/);

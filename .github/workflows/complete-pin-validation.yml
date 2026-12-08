@@ -8,7 +8,6 @@ permissions:
   contents: write
   pull-requests: write
   statuses: write
-  id-token: write
 concurrency:
   group: >-
     ${{ github.repository == 'github/plugin-marketplace-starter' &&
@@ -30,7 +29,7 @@ jobs:
       github.event.workflow_run.head_branch == 'automation/update-plugin-pin'
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    # Scopes the App OIDC policy and optional App key to the default branch.
+    # Holds the optional App key; its branch policy keeps it on the default branch.
     environment:
       name: pin-automation
       deployment: false
@@ -41,8 +40,7 @@ jobs:
           persist-credentials: false
       - id: app
         if: vars.PIN_APP_CLIENT_ID != ''
-        # Temporary pin to v3.4.0-beta (the only OIDC-capable release; lacks v3.4.0's undici 6.29.1 bump). Upgrade once OIDC ships in a stable release.
-        uses: actions/create-github-app-token@305e4aec4e2000ce216527e282f0749f47637923 # v3.4.0-beta
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.PIN_APP_CLIENT_ID }}
           private-key: ${{ secrets.PIN_APP_PRIVATE_KEY }}
