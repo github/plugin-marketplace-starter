@@ -12,7 +12,6 @@ permissions:
   contents: write
   pull-requests: write
   actions: write
-  id-token: write
 concurrency:
   group: update-plugin-pin
   cancel-in-progress: false
@@ -23,7 +22,7 @@ jobs:
       (github.event_name == 'workflow_dispatch' || vars.PIN_AUTOMATION == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    # Scopes the App OIDC policy and optional App key to the default branch.
+    # Holds the optional App key; its branch policy keeps it on the default branch.
     environment:
       name: pin-automation
       deployment: false
@@ -43,8 +42,7 @@ jobs:
         run: node .github/scripts/update-pins.mjs update --body-file "$RUNNER_TEMP/pin-pr.md"
       - id: app
         if: vars.PIN_APP_CLIENT_ID != '' && steps.plan.outputs.changed == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.dry_run)
-        # Temporary pin to v3.4.0-beta (the only OIDC-capable release; lacks v3.4.0's undici 6.29.1 bump). Upgrade once OIDC ships in a stable release.
-        uses: actions/create-github-app-token@305e4aec4e2000ce216527e282f0749f47637923 # v3.4.0-beta
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.PIN_APP_CLIENT_ID }}
           private-key: ${{ secrets.PIN_APP_PRIVATE_KEY }}

@@ -910,7 +910,7 @@ test("publication creates one PR and fails closed if creation fails", (t) => {
 test("workflow is canonical-only, dry-run by default, and uses the App only when configured", () => {
   const workflow = parse(readFileSync(resolve(root, ".github/workflows/update-pins.yml"), "utf8"));
   assert.deepEqual(Object.keys(workflow.jobs), ["update"]);
-  assert.deepEqual(workflow.permissions, { contents: "write", "pull-requests": "write", actions: "write", "id-token": "write" });
+  assert.deepEqual(workflow.permissions, { contents: "write", "pull-requests": "write", actions: "write" });
   assert.equal(workflow.on.workflow_dispatch.inputs.dry_run.default, true);
   assert.equal(workflow.on.workflow_run, undefined);
   const condition = workflow.jobs.update.if;
@@ -922,7 +922,7 @@ test("workflow is canonical-only, dry-run by default, and uses the App only when
   const { steps } = workflow.jobs.update;
   const planStep = steps.find((step) => step.id === "plan");
   assert.equal(planStep.env.PIN_AUTOMATION_DRY_RUN, "${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}");
-  // The App OIDC policy and optional App key are scoped to the default-branch-restricted environment, without creating deployments.
+  // The App key lives only in the default-branch-restricted environment, without creating deployments.
   assert.deepEqual(workflow.jobs.update.environment, { name: "pin-automation", deployment: false });
   const text = JSON.stringify(workflow);
   assert.deepEqual([...text.matchAll(/secrets\.\w+/g)].map(([match]) => match), ["secrets.PIN_APP_PRIVATE_KEY"]);
