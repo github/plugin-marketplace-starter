@@ -112,7 +112,12 @@ export function summarizeRecords(records) {
     } else if (record.type === "run-summary" && Array.isArray(record.evals)) {
       for (const item of record.evals.slice(0, maxTrials)) {
         if (!isObject(item)) continue;
-        lines.push(`${verdict(item.passed)} eval ${safeIdentifier(item.name)}: overall score ${formatScore(item.overallScore)}, threshold ${formatScore(item.threshold)}`);
+        const details = item.scoringApplied === true || item.overallScore !== undefined || item.threshold !== undefined
+          ? `: overall score ${formatScore(item.overallScore)}, threshold ${formatScore(item.threshold)}`
+          : Number.isInteger(item.stimuliRun) && item.stimuliRun >= 0 && Number.isInteger(item.stimuliTotal) && item.stimuliTotal >= 0
+            ? `: ${item.stimuliRun}/${item.stimuliTotal} stimuli run`
+            : "";
+        lines.push(`${verdict(item.passed)} eval ${safeIdentifier(item.name)}${details}`);
       }
     }
   }

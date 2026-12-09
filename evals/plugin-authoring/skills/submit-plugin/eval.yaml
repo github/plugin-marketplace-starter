@@ -57,5 +57,3 @@ stimuli:
         config:
           pattern: '[Nn]o\b|[Nn]ot the same'
       - type: diff-empty
-scoring:
-  threshold: 1

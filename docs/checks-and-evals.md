@@ -255,7 +255,7 @@ host permissions; a headless denial is a blocker, not permission to bypass them.
 
 ### Execution and authentication
 
-The starter leaves the backend unset. Native Vally 0.21.0 selects `local` when
+The starter leaves the backend unset. Native Vally 0.22.0 selects `local` when
 no CLI, eval or project backend is specified. This is an intentional compatible
 default, not a Docker failure fallback. Explicit eval selections, suites and the
 standard-model experiment inherit it.
@@ -412,7 +412,8 @@ npm run eval:compare -- --baseline evals/_shared/fixtures/pr-description/baselin
 ```
 
 The shared `pr-description` baseline (`v0`, run `63a64377`) and candidate (`v1`,
-run `ab6a6e4d`) fixtures contain recorded Vally 0.21.0 (`claude-haiku-5.5`) runs
+run `ab6a6e4d`) fixtures contain recorded `claude-haiku-5.5` runs formatted with
+Vally 0.22.0 must-pass `run-summary` output (`scoringApplied: false`),
 showing a behavioral contract fix (`87.5%` → `100.0%`) alongside an output-token
 reduction (`1,447` → `991` output tokens, `-31.5%`) and agent wall time
 reduction (`17.5s` → `16.4s` total; `11.1s` → `7.1s`, `-36.2%` on the positive

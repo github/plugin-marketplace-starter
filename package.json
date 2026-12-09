@@ -13,6 +13,6 @@
   },
   "devDependencies": {
     "@github/copilot": "1.0.109",
-    "@microsoft/vally-cli": "0.21.0"
+    "@microsoft/vally-cli": "0.22.0"
   }
 }

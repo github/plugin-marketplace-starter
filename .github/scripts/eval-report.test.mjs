@@ -68,12 +68,13 @@ const makeTrial = ({
   },
 });
 
-const makeFooter = (runId = "run-1", hadExecutionErrors = false) => ({
+const makeFooter = (runId = "run-1", hadExecutionErrors = false, evals = []) => ({
   type: "run-summary",
   runId,
-  passed: true,
+  passed: !hadExecutionErrors,
   hadExecutionErrors,
-  evals: [],
+  hadGradingErrors: false,
+  evals,
 });
 
 test("eval-report follows native project results configuration and retains explicit paths and defaults", async (t) => {
@@ -316,6 +317,16 @@ prDescriptionTest("eval-report CLI compares the shared pr-description baseline a
 
   const baselinePath = "evals/_shared/fixtures/pr-description/baseline-results.jsonl";
   const candidatePath = "evals/_shared/fixtures/pr-description/candidate-results.jsonl";
+  for (const fixturePath of [baselinePath, candidatePath]) {
+    const records = readFileSync(resolve(root, fixturePath), "utf8").trimEnd().split(/\r?\n/).map((line) => JSON.parse(line));
+    const footer = records.at(-1);
+    assert.equal(footer.type, "run-summary", fixturePath);
+    for (const item of footer.evals) {
+      assert.equal(item.scoringApplied, false, fixturePath);
+      assert.equal("overallScore" in item, false, fixturePath);
+      assert.equal("threshold" in item, false, fixturePath);
+    }
+  }
   const loadedBase = await loadResults(baselinePath, root);
   const loadedCand = await loadResults(candidatePath, root);
   assert.equal(loadedBase.summary.passedCount, 1);

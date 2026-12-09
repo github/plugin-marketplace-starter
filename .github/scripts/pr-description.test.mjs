@@ -13,7 +13,7 @@ const prDescriptionTest = existsSync(resolve(root, "plugins/pr-description")) ? 
 prDescriptionTest("pr-description eval stages catalog-local skills and enforces non-collision", async () => {
   const evalDir = resolve(root, "evals/pr-description/skills/pr-description");
   const spec = parse(readFileSync(resolve(evalDir, "eval.yaml"), "utf8"));
-  assert.equal(spec.scoring.threshold, 1);
+  assert.equal(spec.scoring, undefined);
   const project = parse(readFileSync(resolve(root, ".vally.yaml"), "utf8"));
   assert.equal(spec.agent_environment, "marketplace");
   const skills = project.environments.marketplace.skills;
