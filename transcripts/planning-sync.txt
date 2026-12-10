@@ -1,0 +1,16 @@
+Planning sync - synthetic transcript
+
+[00:00:05] Jen: Okay, let's get started. The Q3 roadmap review is on Thursday.
+[00:00:14] Priya: I'll send the updated roadmap deck to everyone by Wednesday.
+[00:00:22] Jen: Great. Next, staging keeps running out of disk. Marcus, can you resize the staging database volume this week?
+[00:00:31] Marcus: Yep, I'll take that.
+[00:00:40] Dev: The onboarding doc is really out of date for the new hires.
+[00:00:47] Jen: Let's add updating the onboarding doc to our action items. We'll figure out who owns it later.
+[00:00:55] Priya: Sounds good.
+[00:01:02] Jen: Moving on. The load test plan for the checkout service still isn't written.
+[00:01:09] Marcus: Jen and I can pair on that.
+[00:01:13] Jen: Sounds good, let's do it Monday.
+[00:01:21] Dev: Also, the login test failed three times yesterday. I'll file a bug for the flaky login test today.
+[00:01:30] Dev: One more idea: should we switch our CI provider to Buildkite?
+[00:01:37] Priya: Interesting, but let's not decide that today.
+[00:01:42] Jen: Agreed. Thanks, everyone.
