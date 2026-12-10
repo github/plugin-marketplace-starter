@@ -189,7 +189,7 @@ guidanceTest("local guidance grades long Git option lists within a bounded proce
 
 invocationTest("every skill eval case keeps a strict native required or disallowed invocation check", () => {
   for (const { skill, skills, spec } of skillEvals) {
-    assert.equal(spec.scoring.threshold, 1, skill);
+    assert.equal(spec.scoring, undefined, skill);
     for (const stimulus of spec.stimuli) {
       const invocation = stimulus.graders.filter((grader) => grader.type === "skill-invocation");
       assert.equal(invocation.length, 1, stimulus.name);

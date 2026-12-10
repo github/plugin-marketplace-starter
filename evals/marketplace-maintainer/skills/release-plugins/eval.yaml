@@ -139,5 +139,3 @@ stimuli:
       - type: output-matches
         config:
           pattern: '1\.0\.1'
-scoring:
-  threshold: 1

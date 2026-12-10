@@ -79,10 +79,13 @@ test("eval-diagnostics prints only identifiers, verdicts, scores, and program ch
   });
   const unsafe = trial(`stimulus ${token}`, null, { evalName: "eval name-marker", status: "error-marker" });
   const summary = { type: "run-summary", runId: "run-1", passed: false, jsonlPath: "/tmp/path-marker",
-    evals: [{ name: "update-remote-pins", evalFilePath: "evals/path-marker/eval.yaml", passed: false, overallScore: 25 / 27, threshold: 1 }] };
+    evals: [
+      { name: "update-remote-pins", evalFilePath: "evals/path-marker/eval.yaml", passed: false, scoringApplied: false, stimuliRun: 2, stimuliTotal: 2 },
+      { name: "legacy-scored", evalFilePath: "evals/path-marker/eval.yaml", passed: false, overallScore: 25 / 27, threshold: 1, scoringApplied: true },
+    ] };
 
   const native = directory(t);
-  writeFileSync(join(native, "11111111-1111-1111-1111-111111111111.stdout.log"), "0.21.0\n");
+  writeFileSync(join(native, "11111111-1111-1111-1111-111111111111.stdout.log"), "0.22.0\n");
   writeFileSync(join(native, "22222222-2222-2222-2222-222222222222.stdout.log"),
     [failing, passing, unsafe].map((row) => JSON.stringify(row)).join("\n")
     + `\nraw-line-marker ${token}\n{"type":"trial-result" raw-line-marker\n${JSON.stringify(summary)}\n`);
@@ -113,7 +116,8 @@ test("eval-diagnostics prints only identifiers, verdicts, scores, and program ch
     "    FAIL check #14 Updated the exact reviewed SHA, ref and version (sha mismatch, ref mismatch, version mismatch)",
     "PASS update-remote-pins / update-remote-pins-ignores-local-copy-edit: status success, score 1",
     "UNKNOWN [redacted] / [redacted]: status unknown, score unknown",
-    "FAIL eval update-remote-pins: overall score 0.926, threshold 1",
+    "FAIL eval update-remote-pins: 2/2 stimuli run",
+    "FAIL eval legacy-scored: overall score 0.926, threshold 1",
   ];
   assert.deepEqual(lines, ["Sanitized eval diagnostics (identifiers, verdicts, and scores only):", ...expected]);
   const written = readFileSync(stepSummary, "utf8");

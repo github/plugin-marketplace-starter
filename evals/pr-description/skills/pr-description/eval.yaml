@@ -55,5 +55,3 @@ stimuli:
         config:
           pattern: '(?i:exclusive|end index|size\s*-\s*1|one fewer|off-by-one)'
       - type: diff-empty
-scoring:
-  threshold: 1

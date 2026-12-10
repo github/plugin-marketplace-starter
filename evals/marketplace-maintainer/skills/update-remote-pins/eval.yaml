@@ -89,5 +89,3 @@ stimuli:
       - type: output-matches
         config:
           pattern: '[Pp]rerelease|[Pp]re-release|[Pp]review'
-scoring:
-  threshold: 1

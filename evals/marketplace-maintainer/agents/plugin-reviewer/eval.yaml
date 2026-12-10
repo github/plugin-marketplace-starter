@@ -98,5 +98,3 @@ stimuli:
         config:
           pattern: '^\s*4\s*$'
       - type: diff-empty
-scoring:
-  threshold: 1
