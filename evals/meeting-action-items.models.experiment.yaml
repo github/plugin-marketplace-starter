@@ -1,0 +1,18 @@
+name: meeting-action-items-models
+# Runs the meeting-action-items eval on several models so you can compare pass
+# rate, tokens, duration, and estimated cost. The patterns cover the usual
+# places "Create evals with Copilot" saves a new eval; patterns that match
+# nothing are skipped.
+evals:
+  - "meeting-action-items*.eval.yaml"
+  - "meeting-action-items/**/*.eval.yaml"
+  - "meeting-action-items/**/eval.yaml"
+matrix:
+  model:
+    path: /defaults/model
+    values:
+      - claude-sonnet-5.5
+      - claude-haiku-5.5
+      - gpt-6.1-terra
+baseline:
+  model: claude-sonnet-5.5

@@ -5,7 +5,8 @@ This demo uses GitHub Copilot Evals to:
 1. Create an eval for a rough first-draft skill.
 2. Run it, watch it fail, and find out why.
 3. Improve the skill against the eval, one measured step at a time.
-4. Compare models to see which one does the job well for the lowest cost.
+4. Run the eval on several models at once to see which one does the job well for
+   the lowest cost.
 
 ## What's on this branch
 
@@ -18,6 +19,9 @@ This demo uses GitHub Copilot Evals to:
   synthetic meeting transcript. Nobody took the onboarding doc, and Marcus and
   Jen agreed to pair on the load test plan.
 - There's no eval for the skill yet. You create it live.
+- [`evals/meeting-action-items.models.experiment.yaml`](evals/meeting-action-items.models.experiment.yaml)
+  is a Vally experiment that runs that eval on three models for
+  [step 6](#6-find-the-best-model-for-this-skill).
 - The `demo-finished` branch has a finished eval and the improved skill. Use it
   if a live step goes wrong (see [Fallbacks](#fallbacks)).
 - The `demo-start` tag marks this starting point, so you can always
@@ -30,7 +34,9 @@ You need:
 - VS Code 1.138.0 or later (Insiders works).
 - The [GitHub Copilot Evals](https://marketplace.visualstudio.com/items?itemName=GitHub.copilot-evals)
   VS Code extension. Switch it to the latest pre-release.
-- A GitHub Copilot sign-in in VS Code.
+- A GitHub Copilot sign-in in VS Code, and a terminal sign-in for running Vally
+  in step 6 (see
+  [execution and authentication](docs/checks-and-evals.md#execution-and-authentication)).
 - Node.js 22.15.0 or later, and Git.
 
 Set up:
@@ -44,9 +50,10 @@ Set up:
 5. Rehearse the whole demo once, then [reset](#reset-between-rehearsals).
 
 Every eval run and every Copilot Chat request uses AI credits. The demo runs the
-eval four times: once failing, once after the fix, and once each for two more
-models. Each run asks for approval first, and **View details** in that prompt
-shows the cases, model, and historical cost.
+eval twice in GitHub Copilot Evals (failing, then fixed) and three more times in
+the model experiment, once per model. GitHub Copilot Evals asks for approval
+before each run, and **View details** in that prompt shows the cases, model, and
+historical cost. The experiment's `--dry-run` preview is free.
 
 ## 1. Meet the skill
 
@@ -140,31 +147,56 @@ shows the cases, model, and historical cost.
 
 ## 6. Find the best model for this skill
 
-GitHub Copilot Evals runs one model per run. To compare models, rerun the same
-eval with a different model, then compare the saved runs.
+GitHub Copilot Evals runs one model per run. To try several models at once, use
+a Vally experiment.
+[`evals/meeting-action-items.models.experiment.yaml`](evals/meeting-action-items.models.experiment.yaml)
+runs your eval on Claude Sonnet 5.5 (the baseline), Claude Haiku 5.5, and
+GPT-6.1 Terra, with everything else kept the same. It uses whatever `SKILL.md`
+is in the folder, so it tests your improved skill from step 5.
 
-1. Your passing run from step 5 already covers Claude Sonnet 5.5.
-2. In the eval's `defaults`, change `model` to `claude-haiku-5.5`, save, and
-   run it.
-3. Change `model` to `gpt-6.1-terra`, save, and run it.
-4. Run **GitHub Copilot Evals: Compare** and choose **Saved runs** and
-   **Side-by-side results**. Compare Claude Sonnet 5.5 with Claude Haiku 5.5,
-   then Claude Sonnet 5.5 with GPT-6.1 Terra.
-5. If Compare shows a cost as "Unknown" or "Not comparable", open each run's
-   result and read its cost there.
-6. Fill in the table:
+1. Open the experiment file and point out the three models under `matrix` and
+   the `baseline`.
+2. In Copilot Chat, send:
 
-   | Model | Passed? | Tokens | Duration | Cost |
+   ```text
+   Run the Vally model experiment in evals/meeting-action-items.models.experiment.yaml. First preview it with --dry-run. Then run it with --output-dir evals/results/models, and summarize the report.md it writes as a table of each model's pass rate, tokens, duration, and estimated cost.
+   ```
+
+   Copilot asks before running each terminal command. The dry run is free and
+   lists one plan per model. Approving the second command starts the real
+   runs, which use AI credits.
+
+   Or run it yourself in a terminal:
+
+   ```sh
+   npx vally experiment run evals/meeting-action-items.models.experiment.yaml --dry-run
+   npx vally experiment run evals/meeting-action-items.models.experiment.yaml --output-dir evals/results/models
+   ```
+
+3. Show the comparison printed at the end of the run, then open
+   `evals/results/models/<timestamp>/report.md`. Its **Estimated agent cost
+   (USD)** column is estimated from token usage at standard Copilot model list
+   prices, without account or billing discounts. If it says "unavailable",
+   Vally couldn't look up the model's prices for that run.
+4. Fill in the table:
+
+   | Model | Passed? | Tokens | Duration | Estimated cost |
    | --- | --- | --- | --- | --- |
    | Claude Sonnet 5.5 | | | | |
    | Claude Haiku 5.5 | | | | |
    | GPT-6.1 Terra | | | | |
 
-7. Set `model` back to `claude-sonnet-5.5`.
-
 > **Say:** "Pick the cheapest model that passes. One run per model is a single
-> sample. For a decision you'd ship, set `runs: 3` in `defaults` to repeat each
-> case, which triples the cost."
+> sample. For a decision you'd ship, add `overrides: { runs: 3 }` to the
+> experiment to repeat each case, which triples the cost."
+
+Pass `--output-dir` every time: without it, Vally writes to
+`vally-experiment-results/` instead of `evals/results`. The experiment runs
+Vally from a terminal, so it signs in the terminal way, not with your VS Code
+account. See
+[execution and authentication](docs/checks-and-evals.md#execution-and-authentication).
+If the dry run lists more than one eval, add
+`--eval-filter <path-to-your-eval>` to both commands.
 
 ## Fallbacks
 
@@ -178,8 +210,9 @@ git checkout demo-finished -- evals/meeting-action-items
 git checkout demo-finished -- .agents/skills/meeting-action-items/SKILL.md
 ```
 
-If you created an eval live, delete it before restoring the finished one, so the
-project doesn't have two evals for the same skill.
+These commands overwrite anything at those paths. If you created an eval live
+at `evals/meeting-action-items/`, it's replaced; if you saved it somewhere else,
+delete it first so the project doesn't have two evals for the same skill.
 
 ## Reset between rehearsals
 
