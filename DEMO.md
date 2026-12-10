@@ -5,8 +5,8 @@ This demo uses GitHub Copilot Evals to:
 1. Create an eval for a rough first-draft skill.
 2. Run it, watch it fail, and find out why.
 3. Improve the skill against the eval, one measured step at a time.
-4. Run the eval on several models at once to see which one does the job well for
-   the lowest cost.
+4. Run the eval on other models and compare the saved runs to see which model
+   does the job well for the lowest cost.
 
 ## What's on this branch
 
@@ -20,8 +20,8 @@ This demo uses GitHub Copilot Evals to:
   Jen agreed to pair on the load test plan.
 - There's no eval for the skill yet. You create it live.
 - [`evals/meeting-action-items.models.experiment.yaml`](evals/meeting-action-items.models.experiment.yaml)
-  is a Vally experiment that runs that eval on three models for
-  [step 6](#6-find-the-best-model-for-this-skill).
+  is an optional Vally experiment for running the eval on several models from a
+  terminal (see [Running evals from a terminal](#running-evals-from-a-terminal)).
 - The `demo-finished` branch has a finished eval and the improved skill. Use it
   if a live step goes wrong (see [Fallbacks](#fallbacks)).
 - The `demo-start` tag marks this starting point, so you can always
@@ -34,9 +34,7 @@ You need:
 - VS Code 1.138.0 or later (Insiders works).
 - The [GitHub Copilot Evals](https://marketplace.visualstudio.com/items?itemName=GitHub.copilot-evals)
   VS Code extension. Switch it to the latest pre-release.
-- A GitHub Copilot sign-in in VS Code, and a terminal sign-in for running Vally
-  in step 6 (see
-  [execution and authentication](docs/checks-and-evals.md#execution-and-authentication)).
+- A GitHub Copilot sign-in in VS Code.
 - Node.js 22.15.0 or later, and Git.
 
 Set up:
@@ -50,10 +48,10 @@ Set up:
 5. Rehearse the whole demo once, then [reset](#reset-between-rehearsals).
 
 Every eval run and every Copilot Chat request uses AI credits. The demo runs the
-eval twice in GitHub Copilot Evals (failing, then fixed) and three more times in
-the model experiment, once per model. GitHub Copilot Evals asks for approval
-before each run, and **View details** in that prompt shows the cases, model, and
-historical cost. The experiment's `--dry-run` preview is free.
+eval four times: failing, after the fix, then once each on Claude Haiku 5.5 and
+GPT-6.1 Terra. GitHub Copilot Evals asks for approval before each run, and
+**View details** in that prompt shows the cases, model, and historical cost.
+Comparing saved runs makes no AI calls.
 
 ## 1. Meet the skill
 
@@ -147,38 +145,30 @@ historical cost. The experiment's `--dry-run` preview is free.
 
 ## 6. Find the best model for this skill
 
-GitHub Copilot Evals runs one model per run. To try several models at once, use
-a Vally experiment.
-[`evals/meeting-action-items.models.experiment.yaml`](evals/meeting-action-items.models.experiment.yaml)
-runs your eval on Claude Sonnet 5.5 (the baseline), Claude Haiku 5.5, and
-GPT-6.1 Terra, with everything else kept the same. It uses whatever `SKILL.md`
-is in the folder, so it tests your improved skill from step 5.
+A GitHub Copilot Evals run uses the model set in the eval, so you run the eval
+once per model, then ask Copilot to compare the saved runs. That request uses
+the GitHub Copilot Evals compare skill.
 
-1. Open the experiment file and point out the three models under `matrix` and
-   the `baseline`.
-2. In Copilot Chat, send:
+1. Your passing run from step 5 is the Claude Sonnet 5.5 result.
+2. In the eval's `defaults`, change `model: claude-sonnet-5.5` to
+   `model: claude-haiku-5.5`, save, and click **Run eval** (the Play button).
+   You can also ask Copilot Chat "Run the meeting-action-items eval." Approve
+   the run.
+3. Change `model` to `gpt-6.1-terra`, save, and run it again.
+4. In Copilot Chat, send:
 
    ```text
-   Run the Vally model experiment in evals/meeting-action-items.models.experiment.yaml. First preview it with --dry-run. Then run it with --output-dir evals/results/models, and summarize the report.md it writes as a table of each model's pass rate, tokens, duration, and estimated cost.
+   Compare my saved meeting-action-items eval runs side by side: the claude-sonnet-5.5 run and the claude-haiku-5.5 run. Show which checks each one passed, plus tokens, duration, and cost.
    ```
 
-   Copilot asks before running each terminal command. The dry run is free and
-   lists one plan per model. Approving the second command starts the real
-   runs, which use AI credits.
-
-   Or run it yourself in a terminal:
-
-   ```sh
-   npx vally experiment run evals/meeting-action-items.models.experiment.yaml --dry-run
-   npx vally experiment run evals/meeting-action-items.models.experiment.yaml --output-dir evals/results/models
-   ```
-
-3. Show the comparison printed at the end of the run, then open
-   `evals/results/models/<timestamp>/report.md`. Its **Estimated agent cost
-   (USD)** column is estimated from token usage at standard Copilot model list
-   prices, without account or billing discounts. If it says "unavailable",
-   Vally couldn't look up the model's prices for that run.
-4. Fill in the table:
+   Copilot uses the compare skill, which opens **Compare** in Evals Canvas.
+   Reading saved runs makes no AI calls.
+5. On the **Saved runs** tab, choose the Claude Sonnet 5.5 run as **Original**
+   and the Claude Haiku 5.5 run as **Changed**, then choose
+   **Side-by-side results**. Show which checks each model passed.
+6. Send the prompt again with `gpt-6.1-terra` in place of `claude-haiku-5.5`,
+   and compare the Claude Sonnet 5.5 run with the GPT-6.1 Terra run.
+7. Fill in the table:
 
    | Model | Passed? | Tokens | Duration | Estimated cost |
    | --- | --- | --- | --- | --- |
@@ -186,17 +176,21 @@ is in the folder, so it tests your improved skill from step 5.
    | Claude Haiku 5.5 | | | | |
    | GPT-6.1 Terra | | | | |
 
-> **Say:** "Pick the cheapest model that passes. One run per model is a single
-> sample. For a decision you'd ship, add `overrides: { runs: 3 }` to the
-> experiment to repeat each case, which triples the cost."
+   Compare shows tokens, duration, and cost only when the runs saved those
+   measurements. If they show as "Unknown", open each run's report at
+   `evals/results/eval-run-<id>/<timestamp>/eval-results.md`. Its
+   **Estimated agent cost (USD)** column estimates cost from token usage at
+   standard Copilot list prices, without account or billing discounts. In
+   rehearsal, a Claude Sonnet 5.5 run of this eval cost about $0.06.
+8. Set `model` back to `claude-sonnet-5.5`.
 
-Pass `--output-dir` every time: without it, Vally writes to
-`vally-experiment-results/` instead of `evals/results`. The experiment runs
-Vally from a terminal, so it signs in the terminal way, not with your VS Code
-account. See
-[execution and authentication](docs/checks-and-evals.md#execution-and-authentication).
-If the dry run lists more than one eval, add
-`--eval-filter <path-to-your-eval>` to both commands.
+Use **Side-by-side results**, not **Matched test comparison**. Changing the
+model edits the eval file, and a matched comparison only accepts runs of the
+same, unchanged eval.
+
+> **Say:** "Pick the cheapest model that passes. One run per model is a single
+> sample. For a decision you'd ship, set `runs: 3` in `defaults` to repeat each
+> case, which triples the cost."
 
 ## Fallbacks
 
@@ -237,10 +231,25 @@ history, also delete `.copilot/evals/results` and `evals/results`. If you chose
 
 ## Running evals from a terminal
 
-If you run Vally directly, pass `--output-dir evals/results`. Without it,
-`vally eval` writes results to `vally-results/` and ignores `paths.results` in
+If you run Vally directly, pass `--output-dir`. Without it, `vally eval` writes
+results to `vally-results/` and ignores `paths.results` in
 [`.vally.yaml`](.vally.yaml) ([microsoft/vally#1622](https://github.com/microsoft/vally/issues/1622)).
+Terminal runs sign in the terminal way, not with your VS Code account; see
+[execution and authentication](docs/checks-and-evals.md#execution-and-authentication).
 
 ```sh
 npx vally eval --eval-spec <path-to-eval> --workers 1 --max-retries 0 --output-dir evals/results
 ```
+
+To run the eval on all three models in one command, use the Vally experiment in
+[`evals/meeting-action-items.models.experiment.yaml`](evals/meeting-action-items.models.experiment.yaml).
+Preview it first; the dry run is free:
+
+```sh
+npx vally experiment run evals/meeting-action-items.models.experiment.yaml --dry-run
+npx vally experiment run evals/meeting-action-items.models.experiment.yaml --output-dir evals/results/models
+```
+
+Its `report.md` has an **Estimated agent cost (USD)** column for each model.
+GitHub Copilot Evals doesn't list experiment runs, so you can't open them in
+Compare.
