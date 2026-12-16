@@ -28,10 +28,10 @@
         "source": "github",
         "repo": "github/evals",
         "path": "packages/plugin",
-        "ref": "copilot-evals-v0.31.122",
-        "sha": "3327e4503e16fc277d144e18e2939e6a15f5c7d6"
+        "ref": "copilot-evals-v0.31.123",
+        "sha": "ed2354fc72bafb5fb9ff636ce4a09602f5cb7c7e"
       },
-      "version": "0.31.122",
+      "version": "0.31.123",
       "description": "GitHub Copilot Evals (Preview): set up a project with /eval setup, create and save evals with /eval create, save revised copies with /eval improve, run with /eval run, review with /eval review, and compare saved runs or explore one skill with /eval compare. Setup is optional; saves use normal host permissions and runs require cost/effect approval.",
       "homepage": "https://github.com/github/evals"
     }
